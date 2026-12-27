@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAdaptiveFps } from '../hooks/useAdaptiveFps';
 import { useCamera } from '../hooks/useCamera';
+import type { MarkerCalibrationPosePayload } from '../services/socketClient';
 import type {
   DetectorTransmitMetrics,
   StreamRateHz,
@@ -14,12 +15,32 @@ import {
   type ResolutionPresetId,
   type TrackingMode,
 } from '../types/tracking';
+import {
+  averageSolvedMarkerPoses,
+  captureVideoSnapshotDataUrl,
+  DEFAULT_HORIZONTAL_FOV_DEG,
+  detectMarkerCorners,
+  estimateCameraIntrinsics,
+  solveManualFourCornerPose,
+  solveMarkerCameraPose,
+  type NormalizedCorner2D,
+  type OrderedQuadCorners,
+  type SolvedMarkerPose,
+} from '../vision/arucoDetector';
 import { clearOverlay, drawHandOverlay } from '../vision/drawOverlay';
 import { HandTracker } from '../vision/handTracker';
 import { PoseTracker } from '../vision/poseTracker';
 
 const HUD_THROTTLE_MS = 125;
 const JSON_SAMPLE_MS = 200;
+const DETECTOR_ARUCO_MAX_SAMPLES = 15;
+const CORNER_LABELS = ['TL', 'TR', 'BR', 'BL'] as const;
+
+export interface DetectorMarkerScanSignal {
+  seq: number;
+  markerSizeMeters: number;
+  durationMs: number;
+}
 
 export interface DetectorWorkspaceProps {
   socketConnected: boolean;
@@ -28,7 +49,12 @@ export interface DetectorWorkspaceProps {
   onChangeStreamRateHz: (hz: StreamRateHz) => void;
   transportCodec: TransportCodec;
   onChangeTransportCodec: (codec: TransportCodec) => void;
+  forceRelay: boolean;
+  onToggleForceRelay: (force: boolean) => void;
+  onRetryP2P: () => void;
   txMetrics: DetectorTransmitMetrics;
+  markerScanSignal?: DetectorMarkerScanSignal | null;
+  onSendMarkerPose?: (pose: MarkerCalibrationPosePayload) => void;
   onDetectorFrame: (
     packet: HandFramePacket,
     isMirrored: boolean,
@@ -75,7 +101,12 @@ export default function DetectorWorkspace({
   onChangeStreamRateHz,
   transportCodec,
   onChangeTransportCodec,
+  forceRelay,
+  onToggleForceRelay,
+  onRetryP2P,
   txMetrics,
+  markerScanSignal = null,
+  onSendMarkerPose,
   onDetectorFrame,
 }: DetectorWorkspaceProps) {
   const {
@@ -140,6 +171,210 @@ export default function DetectorWorkspace({
   const [inspectorPaused, setInspectorPaused] = useState(false);
   const [sampledJson, setSampledJson] = useState<string>('null');
 
+  // Phase 8 Local Zero-Dep ArUco Marker Calibration state (runs ONLY during 2s scans)
+  const [markerSizeCm, setMarkerSizeCm] = useState<number>(10);
+  const [cameraFovDeg, setCameraFovDeg] = useState<number>(
+    DEFAULT_HORIZONTAL_FOV_DEG
+  );
+  const cameraFovDegRef = useRef(cameraFovDeg);
+  cameraFovDegRef.current = cameraFovDeg;
+
+  const [scanningMarker, setScanningMarker] = useState(false);
+  const [markerSampleCount, setMarkerSampleCount] = useState(0);
+  const [markerStatus, setMarkerStatus] = useState<string | null>(null);
+  const markerCornersRef = useRef<OrderedQuadCorners | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const onSendMarkerPoseRef = useRef(onSendMarkerPose);
+  onSendMarkerPoseRef.current = onSendMarkerPose;
+
+  // Manual 4-Corner fallback snapshot modal state
+  const [manualSnapshot, setManualSnapshot] = useState<{
+    dataUrl: string;
+    videoWidth: number;
+    videoHeight: number;
+  } | null>(null);
+  const [manualCorners, setManualCorners] = useState<NormalizedCorner2D[]>([]);
+  const [manualError, setManualError] = useState<string | null>(null);
+
+  const runLocalMarkerScan = useCallback(
+    (sizeMeters: number, durationMs = 2000) => {
+      const videoEl = videoRef.current;
+      if (!videoEl || !isRunning || videoEl.readyState < 2) {
+        setMarkerStatus('Start camera first before scanning ArUco marker.');
+        return;
+      }
+
+      if (scanTimerRef.current !== null) {
+        window.clearInterval(scanTimerRef.current);
+        scanTimerRef.current = null;
+      }
+
+      setScanningMarker(true);
+      setMarkerSampleCount(0);
+      setMarkerStatus('Scanning table for ArUco Marker ID 0 (2s)...');
+      markerCornersRef.current = null;
+
+      const startMs = performance.now();
+      const collected: SolvedMarkerPose[] = [];
+
+      scanTimerRef.current = window.setInterval(() => {
+        const now = performance.now();
+        const elapsed = now - startMs;
+        const vid = videoRef.current;
+
+        if (
+          vid &&
+          vid.readyState >= 2 &&
+          collected.length < DETECTOR_ARUCO_MAX_SAMPLES
+        ) {
+          const corners = detectMarkerCorners(vid);
+          if (corners) {
+            markerCornersRef.current = corners;
+            const intrinsics = estimateCameraIntrinsics(
+              vid.videoWidth || 640,
+              vid.videoHeight || 480,
+              cameraFovDegRef.current
+            );
+            const solved = solveMarkerCameraPose(
+              corners,
+              intrinsics,
+              sizeMeters
+            );
+            if (solved) {
+              collected.push(solved);
+              setMarkerSampleCount(collected.length);
+            }
+          }
+        }
+
+        if (
+          elapsed >= durationMs ||
+          collected.length >= DETECTOR_ARUCO_MAX_SAMPLES
+        ) {
+          if (scanTimerRef.current !== null) {
+            window.clearInterval(scanTimerRef.current);
+            scanTimerRef.current = null;
+          }
+          setScanningMarker(false);
+
+          const averaged = averageSolvedMarkerPoses(collected);
+          if (averaged) {
+            onSendMarkerPoseRef.current?.({
+              cameraId: activeCameraIdRef.current,
+              extrinsicElements: averaged.extrinsicElements,
+              intrinsics: averaged.intrinsics,
+              reprojectionErrorPx: averaged.reprojectionErrorPx,
+              markerSizeMeters: sizeMeters,
+            });
+            setMarkerStatus(
+              `ARUCO ±${averaged.reprojectionErrorPx.toFixed(1)}px (${collected.length} samples) → sent to Display.`
+            );
+          } else {
+            setMarkerStatus(
+              'Marker ID 0 not found. Ensure flat lighting or click MANUAL 4-CORNER.'
+            );
+          }
+
+          window.setTimeout(() => {
+            markerCornersRef.current = null;
+          }, 1200);
+        }
+      }, 90);
+    },
+    [isRunning, videoRef]
+  );
+
+  // Auto-run 2s local marker scan whenever Display broadcasts `calibration:start-marker`
+  const lastHandledScanSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!markerScanSignal || markerScanSignal.seq === lastHandledScanSeqRef.current) {
+      return;
+    }
+    lastHandledScanSeqRef.current = markerScanSignal.seq;
+    const cm = Number((markerScanSignal.markerSizeMeters * 100).toFixed(1));
+    if (cm >= 2 && cm <= 100) {
+      setMarkerSizeCm(cm);
+    }
+    runLocalMarkerScan(
+      markerScanSignal.markerSizeMeters,
+      markerScanSignal.durationMs
+    );
+  }, [markerScanSignal, runLocalMarkerScan]);
+
+  useEffect(() => {
+    return () => {
+      if (scanTimerRef.current !== null) {
+        window.clearInterval(scanTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOpenManualSnapshot = () => {
+    const vid = videoRef.current;
+    if (!vid || !isRunning) return;
+    const snap = captureVideoSnapshotDataUrl(vid);
+    if (!snap) {
+      setMarkerStatus('Camera video frame not ready yet.');
+      return;
+    }
+    setManualSnapshot(snap);
+    setManualCorners([]);
+    setManualError(null);
+  };
+
+  const handleManualSnapshotClick = (
+    e: React.MouseEvent<HTMLDivElement, MouseEvent>
+  ) => {
+    if (manualCorners.length >= 4) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const u = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const v = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    setManualCorners((prev) => [...prev, { u, v }]);
+    setManualError(null);
+  };
+
+  const handleSolveManualCorners = () => {
+    if (!manualSnapshot || manualCorners.length !== 4) return;
+    const quad: OrderedQuadCorners = [
+      manualCorners[0],
+      manualCorners[1],
+      manualCorners[2],
+      manualCorners[3],
+    ];
+    const sizeMeters = Math.min(1.0, Math.max(0.02, markerSizeCm / 100));
+    const solved = solveManualFourCornerPose(
+      quad,
+      manualSnapshot.videoWidth,
+      manualSnapshot.videoHeight,
+      cameraFovDeg,
+      sizeMeters
+    );
+    if (!solved) {
+      setManualError(
+        'Invalid quad geometry. Click outer black marker square corners clockwise: TL → TR → BR → BL.'
+      );
+      return;
+    }
+
+    onSendMarkerPoseRef.current?.({
+      cameraId: activeCameraIdRef.current,
+      extrinsicElements: solved.extrinsicElements,
+      intrinsics: solved.intrinsics,
+      reprojectionErrorPx: solved.reprojectionErrorPx,
+      markerSizeMeters: sizeMeters,
+    });
+    markerCornersRef.current = quad;
+    window.setTimeout(() => {
+      markerCornersRef.current = null;
+    }, 1500);
+    setManualSnapshot(null);
+    setManualCorners([]);
+    setMarkerStatus(
+      `Manual 4-Corner ARUCO ±${solved.reprojectionErrorPx.toFixed(1)}px → sent to Display.`
+    );
+  };
+
   // Initialize HandLandmarker once
   useEffect(() => {
     const tracker = new HandTracker();
@@ -193,7 +428,8 @@ export default function DetectorWorkspace({
         canvasEl,
         videoEl,
         latestPacketRef.current,
-        isMirroredRef.current
+        isMirroredRef.current,
+        markerCornersRef.current
       );
     };
 
@@ -286,7 +522,13 @@ export default function DetectorWorkspace({
 
           // 2. Skip 2D canvas draw when Power-Saver "Hide Video Preview" is enabled
           if (!hidePreviewRef.current) {
-            drawHandOverlay(overlayEl, videoEl, packet, isMirroredRef.current);
+            drawHandOverlay(
+              overlayEl,
+              videoEl,
+              packet,
+              isMirroredRef.current,
+              markerCornersRef.current
+            );
           }
 
           frameCounter += 1;
@@ -375,6 +617,19 @@ export default function DetectorWorkspace({
                 ? ' + POSE...'
                 : ''}
             </span>
+            {socketConnected && hasDisplayInGroup && (
+              <span
+                className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                  txMetrics.transportState === 'P2P'
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : txMetrics.transportState === 'CONNECTING'
+                      ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                      : 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                LINK: {txMetrics.transportState}
+              </span>
+            )}
             {isAutoThrottled && isRunning && (
               <span className="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300">
                 AUTO-THROTTLED ({effectiveHz} Hz)
@@ -483,6 +738,35 @@ export default function DetectorWorkspace({
             >
               CODEC: {transportCodec}
             </button>
+
+            {/* Force Relay Toggle for instant A/B P2P vs Socket.IO latency comparison */}
+            <button
+              type="button"
+              onClick={() => onToggleForceRelay(!forceRelay)}
+              aria-pressed={forceRelay}
+              className={`h-8 rounded border px-2.5 font-mono text-xs transition-colors ${
+                forceRelay
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-500'
+              }`}
+            >
+              FORCE RELAY: {forceRelay ? 'ON' : 'OFF'}
+            </button>
+
+            {/* Retry P2P button whenever fallback is active */}
+            {socketConnected &&
+              hasDisplayInGroup &&
+              transportCodec === 'BINARY' &&
+              !forceRelay &&
+              txMetrics.transportState === 'RELAY' && (
+                <button
+                  type="button"
+                  onClick={onRetryP2P}
+                  className="h-8 rounded border border-cyan-500/50 bg-cyan-500/15 px-2.5 font-mono text-xs font-semibold text-cyan-300 transition-colors hover:bg-cyan-500/25"
+                >
+                  RETRY P2P
+                </button>
+              )}
 
             <button
               type="button"
@@ -605,7 +889,11 @@ export default function DetectorWorkspace({
               </div>
 
               <div className="rounded border border-zinc-800/90 bg-zinc-950 p-2.5">
-                <div className="text-[10px] text-zinc-500">RTT / 2 LATENCY</div>
+                <div className="text-[10px] text-zinc-500">
+                  {txMetrics.transportState === 'P2P'
+                    ? 'P2P LATENCY (RTT/2)'
+                    : 'RELAY LATENCY (RTT/2)'}
+                </div>
                 <div className="mt-0.5 text-lg font-semibold text-zinc-100">
                   {socketConnected ? `${txMetrics.latencyMs.toFixed(1)} ms` : '—'}
                 </div>
@@ -633,6 +921,42 @@ export default function DetectorWorkspace({
                 <dt className="text-zinc-500">UPLINK STATE</dt>
                 <dd className={`font-semibold ${linkStatus.cls}`}>
                   {linkStatus.label}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-zinc-500">TRANSPORT</dt>
+                <dd className="flex items-center gap-1.5">
+                  <span
+                    className={`rounded border px-1.5 py-0.2 text-[10px] font-semibold ${
+                      txMetrics.transportState === 'P2P'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : txMetrics.transportState === 'CONNECTING'
+                          ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                          : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {txMetrics.transportState}
+                  </span>
+                  {!forceRelay &&
+                    transportCodec === 'BINARY' &&
+                    txMetrics.transportState === 'RELAY' && (
+                      <button
+                        type="button"
+                        onClick={onRetryP2P}
+                        className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.2 text-[10px] text-cyan-300 hover:bg-cyan-500/20"
+                      >
+                        RETRY
+                      </button>
+                    )}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-zinc-500">P2P / RELAY RTT÷2</dt>
+                <dd className="text-zinc-300">
+                  {txMetrics.p2pLatencyMs !== null
+                    ? `${txMetrics.p2pLatencyMs.toFixed(1)} ms`
+                    : '—'}{' '}
+                  / {socketConnected ? `${txMetrics.relayLatencyMs.toFixed(1)} ms` : '—'}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
@@ -670,6 +994,98 @@ export default function DetectorWorkspace({
                 <dd className="text-zinc-400">UNMOUNTED (BATTERY SAVE)</dd>
               </div>
             </dl>
+          </section>
+
+          {/* Phase 8 Local ArUco Table Marker Calibration (Zero Video Upload) */}
+          <section className="rounded border border-zinc-800 bg-zinc-900/50 p-3.5 font-mono text-xs">
+            <div className="mb-2.5 flex items-center justify-between border-b border-zinc-800 pb-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                ArUco Table Calibration (ID 0)
+              </h2>
+              {scanningMarker && (
+                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  {markerSampleCount}/{DETECTOR_ARUCO_MAX_SAMPLES}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor="det-marker-cm"
+                  className="mb-1 block text-[10px] text-zinc-500"
+                >
+                  MARKER SIZE (CM)
+                </label>
+                <input
+                  id="det-marker-cm"
+                  type="number"
+                  min={2}
+                  max={100}
+                  step={0.5}
+                  disabled={scanningMarker}
+                  value={markerSizeCm}
+                  onChange={(e) =>
+                    setMarkerSizeCm(
+                      Math.max(2, Math.min(100, Number(e.target.value) || 10))
+                    )
+                  }
+                  className="h-8 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="det-fov-slider"
+                  className="mb-1 flex justify-between text-[10px] text-zinc-500"
+                >
+                  <span>CAMERA HFOV</span>
+                  <span className="text-zinc-300">{cameraFovDeg}°</span>
+                </label>
+                <input
+                  id="det-fov-slider"
+                  type="range"
+                  min={40}
+                  max={100}
+                  step={1}
+                  disabled={scanningMarker}
+                  value={cameraFovDeg}
+                  onChange={(e) => setCameraFovDeg(Number(e.target.value))}
+                  className="mt-2 h-1.5 w-full accent-cyan-400"
+                />
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!isRunning || scanningMarker || !socketConnected}
+                onClick={() =>
+                  runLocalMarkerScan(
+                    Math.min(1.0, Math.max(0.02, markerSizeCm / 100)),
+                    2000
+                  )
+                }
+                className="flex-1 rounded border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-45"
+              >
+                {scanningMarker ? 'SCANNING (2s)...' : 'SCAN MARKER (2s)'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!isRunning || scanningMarker || !socketConnected}
+                onClick={handleOpenManualSnapshot}
+                className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-45"
+              >
+                MANUAL 4-CORNER
+              </button>
+            </div>
+
+            {markerStatus && (
+              <div className="mt-2 rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-[10px] text-zinc-300">
+                {markerStatus}
+              </div>
+            )}
           </section>
 
           {/* Collapsible Outgoing Packet JSON Inspector */}
@@ -714,6 +1130,105 @@ export default function DetectorWorkspace({
           </section>
         </aside>
       </main>
+
+      {/* Manual 4-Corner Snapshot Clicker Modal (Detector Camera Fallback) */}
+      {manualSnapshot && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded border border-zinc-700 bg-zinc-950 p-4 font-mono shadow-2xl">
+            <div className="mb-2.5 flex items-center justify-between border-b border-zinc-800 pb-2">
+              <span className="text-xs font-semibold text-cyan-300">
+                MANUAL 4-CORNER ARUCO FALLBACK (RAW UNMIRRORED FRAME)
+              </span>
+              <button
+                type="button"
+                onClick={() => setManualSnapshot(null)}
+                className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+              >
+                CANCEL
+              </button>
+            </div>
+
+            <div className="mb-2 text-[11px] text-zinc-300">
+              Click the 4 outer corners of the black marker square clockwise:{' '}
+              <strong className="text-emerald-300">
+                1:TL (▲ Top-Left) → 2:TR → 3:BR → 4:BL
+              </strong>{' '}
+              ({manualCorners.length}/4 selected)
+            </div>
+
+            <div
+              onClick={handleManualSnapshotClick}
+              className="relative mx-auto cursor-crosshair select-none overflow-hidden rounded border border-zinc-700 bg-black"
+              style={{
+                aspectRatio: `${manualSnapshot.videoWidth} / ${manualSnapshot.videoHeight}`,
+                maxHeight: '58vh',
+              }}
+            >
+              <img
+                src={manualSnapshot.dataUrl}
+                alt="Frozen detector calibration frame"
+                draggable={false}
+                className="h-full w-full object-fill"
+              />
+              {manualCorners.map((pt, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    left: `${pt.u * 100}%`,
+                    top: `${pt.v * 100}%`,
+                  }}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                >
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full border border-black bg-emerald-400 text-[10px] font-bold text-black shadow">
+                    {CORNER_LABELS[idx]}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {manualError && (
+              <div className="mt-2 rounded border border-rose-500/40 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-300">
+                {manualError}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={manualCorners.length === 0}
+                  onClick={() =>
+                    setManualCorners((prev) => prev.slice(0, prev.length - 1))
+                  }
+                  className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  UNDO POINT
+                </button>
+                <button
+                  type="button"
+                  disabled={manualCorners.length === 0}
+                  onClick={() => {
+                    setManualCorners([]);
+                    setManualError(null);
+                  }}
+                  className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  RESET
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={manualCorners.length !== 4}
+                onClick={handleSolveManualCorners}
+                className="rounded border border-emerald-500/50 bg-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+              >
+                SOLVE & SEND TO DISPLAY
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

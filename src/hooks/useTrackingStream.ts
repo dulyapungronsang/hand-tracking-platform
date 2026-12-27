@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GroupSocketConnection } from '../services/socketClient';
+import type {
+  GroupSocketConnection,
+  MarkerCalibrationPosePayload,
+  MarkerCalibrationRequest,
+} from '../services/socketClient';
+import {
+  DetectorWebRtcSender,
+  DisplayWebRtcReceiver,
+} from '../services/webrtcTransport';
 import type { GroupRole } from '../types/group';
 import type {
   CameraStreamEntry,
   DetectorTransmitMetrics,
+  DetectorTransportState,
   DisplayReceiveTelemetry,
   RelayedHandFramePacket,
   SourceSelection,
   StreamRateHz,
+  StreamTransport,
   TransportCodec,
 } from '../types/stream';
 import type { HandFramePacket, HandFrameStream } from '../types/tracking';
@@ -35,6 +45,8 @@ export interface UseTrackingStreamOptions {
   socketConn: GroupSocketConnection | null;
   socketConnected: boolean;
   hasDisplayInGroup: boolean;
+  onRemoteMarkerPose?: (pose: MarkerCalibrationPosePayload) => void;
+  onStartMarkerScanRequest?: (req: MarkerCalibrationRequest) => void;
 }
 
 export interface UseTrackingStreamResult {
@@ -55,6 +67,11 @@ export interface UseTrackingStreamResult {
   /** Transport wire codec ('BINARY' default vs 'JSON' fallback) */
   transportCodec: TransportCodec;
   setTransportCodec: (codec: TransportCodec) => void;
+  /** Force Socket.IO relay on Detector for instant A/B latency comparison vs WebRTC P2P */
+  forceRelay: boolean;
+  setForceRelay: (force: boolean) => void;
+  /** Manually re-trigger WebRTC P2P handshake when fallback is active */
+  retryP2P: () => void;
   /** Throttled (~5 Hz) Detector transmit telemetry */
   detectorMetrics: DetectorTransmitMetrics;
   /** Throttled (~5 Hz) Display incoming network payload telemetry */
@@ -69,6 +86,10 @@ export interface UseTrackingStreamResult {
   ingestLocalDisplayFrame: (packet: HandFramePacket, isMirrored: boolean) => void;
   /** Immediately removes Display's local camera entry when toggled off */
   removeLocalDisplayStream: () => void;
+  /** Display -> broadcast 2s local ArUco table marker scan trigger to all group Detectors */
+  triggerGroupMarkerScan: (markerSizeMeters: number, durationMs?: number) => void;
+  /** Detector -> unicast solved compact CameraCalibrationPose (~150B JSON) to active Display */
+  sendDetectorMarkerPose: (pose: MarkerCalibrationPosePayload) => void;
 }
 
 function computeAvgConfidence(packet: HandFramePacket): number {
@@ -85,6 +106,8 @@ export function useTrackingStream({
   socketConn,
   socketConnected,
   hasDisplayInGroup,
+  onRemoteMarkerPose,
+  onStartMarkerScanRequest,
 }: UseTrackingStreamOptions): UseTrackingStreamResult {
   const displayStreamRef = useRef<HandFrameStream | null>(null);
   if (!displayStreamRef.current) {
@@ -116,6 +139,10 @@ export function useTrackingStream({
   const transportCodecRef = useRef<TransportCodec>(transportCodec);
   transportCodecRef.current = transportCodec;
 
+  const [forceRelay, setForceRelayState] = useState(false);
+  const forceRelayRef = useRef(forceRelay);
+  forceRelayRef.current = forceRelay;
+
   const [streamsSnapshot, setStreamsSnapshot] = useState<CameraStreamEntry[]>(
     []
   );
@@ -127,6 +154,10 @@ export function useTrackingStream({
     useState<DetectorTransmitMetrics>({
       txFps: 0,
       latencyMs: 0,
+      relayLatencyMs: 0,
+      p2pLatencyMs: null,
+      transportState: 'RELAY',
+      p2pRetriesExhausted: false,
       rateCapHz: 30,
       isIdleHeartbeat: false,
       bytesPerFrame: 0,
@@ -145,11 +176,53 @@ export function useTrackingStream({
   const socketConnectedRef = useRef(socketConnected);
   const hasDisplayRef = useRef(hasDisplayInGroup);
   const halfRttMsRef = useRef(0);
+  const p2pHalfRttMsRef = useRef<number | null>(null);
+  const detectorSenderRef = useRef<DetectorWebRtcSender | null>(null);
+  const displayReceiverRef = useRef<DisplayWebRtcReceiver | null>(null);
+  const detectorTransportStateRef = useRef<DetectorTransportState>('RELAY');
+  const p2pRetriesExhaustedRef = useRef(false);
+  const onRemoteMarkerPoseRef = useRef(onRemoteMarkerPose);
+  const onStartMarkerScanRef = useRef(onStartMarkerScanRequest);
 
   roleRef.current = role;
   socketConnRef.current = socketConn;
   socketConnectedRef.current = socketConnected;
   hasDisplayRef.current = hasDisplayInGroup;
+  onRemoteMarkerPoseRef.current = onRemoteMarkerPose;
+  onStartMarkerScanRef.current = onStartMarkerScanRequest;
+
+  const triggerGroupMarkerScan = useCallback(
+    (markerSizeMeters: number, durationMs = 2000) => {
+      socketConnRef.current?.requestMarkerCalibration({
+        markerSizeMeters,
+        durationMs,
+      });
+    },
+    []
+  );
+
+  const sendDetectorMarkerPose = useCallback(
+    (pose: MarkerCalibrationPosePayload) => {
+      socketConnRef.current?.sendMarkerCalibrationPose(pose);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!socketConn) return;
+    return socketConn.subscribeMarkerCalibration({
+      onStartMarkerScan: (req) => {
+        if (roleRef.current === 'DETECTOR') {
+          onStartMarkerScanRef.current?.(req);
+        }
+      },
+      onMarkerPose: (pose) => {
+        if (roleRef.current === 'DISPLAY') {
+          onRemoteMarkerPoseRef.current?.(pose);
+        }
+      },
+    });
+  }, [socketConn]);
 
   // Detector & Display payload bandwidth accumulators (pure refs)
   const lastTxAtMsRef = useRef(-Infinity);
@@ -251,7 +324,12 @@ export function useTrackingStream({
   const upsertDisplayStreamPacket = useCallback(
     (
       packet: RelayedHandFramePacket,
-      meta: { isLocal: boolean; label: string; latencyMs: number }
+      meta: {
+        isLocal: boolean;
+        transport: StreamTransport;
+        label: string;
+        latencyMs: number;
+      }
     ) => {
       const nowMs = performance.now();
       const map = streamsMapRef.current;
@@ -266,6 +344,7 @@ export function useTrackingStream({
             cameraId: camId,
             label: meta.label,
             isLocal: meta.isLocal,
+            transport: meta.transport,
             status: 'ONLINE',
             fps: 0,
             latencyMs: meta.latencyMs,
@@ -293,6 +372,7 @@ export function useTrackingStream({
         }
 
         rec.entry.label = meta.label;
+        rec.entry.transport = meta.transport;
         rec.entry.status = 'ONLINE';
         rec.entry.latencyMs = meta.latencyMs;
         rec.entry.handCount = handCount;
@@ -327,6 +407,7 @@ export function useTrackingStream({
 
       upsertDisplayStreamPacket(localPacket, {
         isLocal: true,
+        transport: 'LOCAL',
         label: 'Local Display Camera',
         latencyMs: 0,
       });
@@ -395,23 +476,44 @@ export function useTrackingStream({
       if (!shouldTransmit) return;
 
       lastTxAtMsRef.current = nowMs;
-      txWindowFramesRef.current += 1;
+
+      const p2pSender = detectorSenderRef.current;
+      const useP2PLatency =
+        p2pSender?.isP2POpen() && p2pHalfRttMsRef.current !== null;
+      const activeOneWayLatency = useP2PLatency
+        ? p2pHalfRttMsRef.current!
+        : halfRttMsRef.current;
 
       const outbound: RelayedHandFramePacket = {
         timestamp: packet.timestamp,
         cameraId: packet.cameraId,
         hands: packet.hands,
         pose: packet.pose,
-        clientLatencyMs: Number(halfRttMsRef.current.toFixed(1)),
+        clientLatencyMs: Number(activeOneWayLatency.toFixed(1)),
         isMirrored,
       };
 
       if (transportCodecRef.current === 'BINARY') {
         const bin = encodeFrameBinary(outbound);
+
+        // Phase 7: Prefer direct WebRTC DataChannel when open & !forceRelay;
+        // otherwise fall back immediately to Socket.IO tracking:frame-bin with zero gap.
+        const p2pResult = p2pSender?.trySendBinary(packet.cameraId, bin);
+        if (p2pResult?.handledByP2P) {
+          if (!p2pResult.droppedBackpressure) {
+            txWindowFramesRef.current += 1;
+            txLastFrameBytesRef.current = bin.byteLength;
+            txWindowBytesRef.current += bin.byteLength;
+          }
+          return;
+        }
+
+        txWindowFramesRef.current += 1;
         txLastFrameBytesRef.current = bin.byteLength;
         txWindowBytesRef.current += bin.byteLength;
         conn.sendBinaryTrackingFrame(packet.cameraId, bin);
       } else {
+        txWindowFramesRef.current += 1;
         const jsonBytes = new TextEncoder().encode(
           JSON.stringify(outbound)
         ).byteLength;
@@ -465,6 +567,61 @@ export function useTrackingStream({
     setTransportCodecState(codec);
   }, []);
 
+  const setForceRelay = useCallback((force: boolean) => {
+    forceRelayRef.current = force;
+    setForceRelayState(force);
+    detectorSenderRef.current?.setForceRelay(force);
+  }, []);
+
+  const retryP2P = useCallback(() => {
+    if (forceRelayRef.current) {
+      forceRelayRef.current = false;
+      setForceRelayState(false);
+      detectorSenderRef.current?.setForceRelay(false);
+    }
+    detectorSenderRef.current?.manualRetry();
+  }, []);
+
+  // Detector-side WebRTC Offerer lifecycle
+  useEffect(() => {
+    if (role !== 'DETECTOR' || !socketConn) {
+      detectorSenderRef.current?.dispose();
+      detectorSenderRef.current = null;
+      detectorTransportStateRef.current = 'RELAY';
+      p2pRetriesExhaustedRef.current = false;
+      p2pHalfRttMsRef.current = null;
+      return;
+    }
+
+    const sender = new DetectorWebRtcSender(socketConn, {
+      onStateChange: (state, exhausted) => {
+        detectorTransportStateRef.current = state;
+        p2pRetriesExhaustedRef.current = exhausted;
+        if (state !== 'P2P') {
+          p2pHalfRttMsRef.current = null;
+        }
+      },
+      onP2PLatencySample: (sampleHalfRttMs) => {
+        p2pHalfRttMsRef.current =
+          p2pHalfRttMsRef.current === null
+            ? sampleHalfRttMs
+            : p2pHalfRttMsRef.current * 0.65 + sampleHalfRttMs * 0.35;
+      },
+    });
+    sender.setForceRelay(forceRelayRef.current);
+    detectorSenderRef.current = sender;
+
+    return () => {
+      sender.dispose();
+      if (detectorSenderRef.current === sender) {
+        detectorSenderRef.current = null;
+      }
+      detectorTransportStateRef.current = 'RELAY';
+      p2pRetriesExhaustedRef.current = false;
+      p2pHalfRttMsRef.current = null;
+    };
+  }, [role, socketConn]);
+
   // Subscribe Display receiver to incoming remote Socket.IO tracking frames & offline notifications
   useEffect(() => {
     if (role !== 'DISPLAY') {
@@ -488,6 +645,37 @@ export function useTrackingStream({
       return;
     }
 
+    const p2pReceiver = new DisplayWebRtcReceiver(socketConn, {
+      onBinaryFrame: (envelope) => {
+        try {
+          const byteLen = envelope.bin.byteLength;
+          rxLastFrameBytesRef.current = byteLen;
+          rxWindowBytesRef.current += byteLen;
+
+          const decoded = decodeFrameBinary(envelope.bin, envelope.cameraId);
+          decoded.senderAccountId = envelope.senderAccountId;
+          decoded.senderUsername = envelope.senderUsername;
+
+          const p2pLatency = Number(
+            (envelope.p2pLatencyMs ?? decoded.clientLatencyMs ?? 0).toFixed(1)
+          );
+          const label = envelope.senderUsername
+            ? `${envelope.senderUsername} · Remote`
+            : envelope.cameraId;
+
+          upsertDisplayStreamPacket(decoded, {
+            isLocal: false,
+            transport: 'P2P',
+            label,
+            latencyMs: p2pLatency,
+          });
+        } catch {
+          // Drop malformed binary packet
+        }
+      },
+    });
+    displayReceiverRef.current = p2pReceiver;
+
     const unsubscribe = socketConn.subscribeTrackingEvents({
       onBinaryFrame: (envelope) => {
         try {
@@ -508,6 +696,7 @@ export function useTrackingStream({
 
           upsertDisplayStreamPacket(decoded, {
             isLocal: false,
+            transport: 'RELAY',
             label,
             latencyMs: remoteLatency,
           });
@@ -531,11 +720,17 @@ export function useTrackingStream({
 
         upsertDisplayStreamPacket(packet, {
           isLocal: false,
+          transport: 'RELAY',
           label,
           latencyMs: remoteLatency,
         });
       },
-      onCameraOffline: ({ cameraId, senderAccountId }) => {
+      onCameraOffline: ({ cameraId, senderAccountId, fromSocketId }) => {
+        p2pReceiver.removeCameraPeer({
+          cameraId,
+          senderAccountId,
+          fromSocketId,
+        });
         const map = streamsMapRef.current;
         map.delete(cameraId);
         streamEntriesRef.current.delete(cameraId);
@@ -562,6 +757,10 @@ export function useTrackingStream({
 
     return () => {
       unsubscribe();
+      p2pReceiver.dispose();
+      if (displayReceiverRef.current === p2pReceiver) {
+        displayReceiverRef.current = null;
+      }
     };
   }, [displayFrameStream, resolveActiveCamera, role, socketConn, upsertDisplayStreamPacket]);
 
@@ -679,9 +878,27 @@ export function useTrackingStream({
           txWindowStartMsRef.current = nowMs;
         }
 
+        const effectiveTransportState: DetectorTransportState =
+          transportCodecRef.current === 'JSON' || forceRelayRef.current
+            ? 'RELAY'
+            : detectorTransportStateRef.current;
+        const p2pLat =
+          p2pHalfRttMsRef.current !== null
+            ? Number(p2pHalfRttMsRef.current.toFixed(1))
+            : null;
+        const relayLat = Number(halfRttMsRef.current.toFixed(1));
+        const activeLat =
+          effectiveTransportState === 'P2P' && p2pLat !== null
+            ? p2pLat
+            : relayLat;
+
         setDetectorMetrics({
           txFps: Math.round(txSmoothedFpsRef.current),
-          latencyMs: Number(halfRttMsRef.current.toFixed(1)),
+          latencyMs: activeLat,
+          relayLatencyMs: relayLat,
+          p2pLatencyMs: p2pLat,
+          transportState: effectiveTransportState,
+          p2pRetriesExhausted: p2pRetriesExhaustedRef.current,
           rateCapHz: txEffectiveCapRef.current,
           isIdleHeartbeat: isIdleHeartbeatRef.current,
           bytesPerFrame:
@@ -707,10 +924,15 @@ export function useTrackingStream({
     setStreamRateHz,
     transportCodec,
     setTransportCodec,
+    forceRelay,
+    setForceRelay,
+    retryP2P,
     detectorMetrics,
     displayRxTelemetry,
     ingestDetectorFrame,
     ingestLocalDisplayFrame,
     removeLocalDisplayStream,
+    triggerGroupMarkerScan,
+    sendDetectorMarkerPose,
   };
 }

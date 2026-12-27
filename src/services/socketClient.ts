@@ -10,12 +10,67 @@ export interface BinaryFrameEnvelope {
   bin: ArrayBuffer | Uint8Array;
 }
 
+export interface WebRtcOfferEnvelope {
+  fromSocketId: string;
+  senderAccountId: string;
+  senderUsername: string;
+  cameraId: string;
+  sdp: RTCSessionDescriptionInit;
+}
+
+export interface WebRtcAnswerEnvelope {
+  fromSocketId: string;
+  sdp: RTCSessionDescriptionInit;
+}
+
+export interface WebRtcIceEnvelope {
+  fromSocketId: string;
+  candidate: RTCIceCandidateInit | null;
+}
+
+export interface WebRtcSignalingHandlers {
+  onOffer?: (envelope: WebRtcOfferEnvelope) => void;
+  onAnswer?: (envelope: WebRtcAnswerEnvelope) => void;
+  onIce?: (envelope: WebRtcIceEnvelope) => void;
+  onDisplayReady?: (payload: { displaySocketId: string }) => void;
+}
+
+export interface CameraIntrinsicsPayload {
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  width: number;
+  height: number;
+}
+
+export interface MarkerCalibrationRequest {
+  markerSizeMeters: number;
+  durationMs: number;
+}
+
+export interface MarkerCalibrationPosePayload {
+  cameraId: string;
+  senderAccountId?: string;
+  senderUsername?: string;
+  extrinsicElements: number[];
+  intrinsics: CameraIntrinsicsPayload;
+  reprojectionErrorPx: number;
+  markerSizeMeters: number;
+}
+
+export interface MarkerCalibrationHandlers {
+  onStartMarkerScan?: (req: MarkerCalibrationRequest) => void;
+  onMarkerPose?: (pose: MarkerCalibrationPosePayload) => void;
+}
+
 export interface TrackingEventHandlers {
   onFrame?: (packet: RelayedHandFramePacket) => void;
   onBinaryFrame?: (envelope: BinaryFrameEnvelope) => void;
   onCameraOffline?: (payload: {
     cameraId: string;
     senderAccountId?: string;
+    fromSocketId?: string;
   }) => void;
 }
 
@@ -26,11 +81,27 @@ export interface GroupSocketCallbacks {
 }
 
 export interface GroupSocketConnection {
+  rawSocket: Socket;
   claimDisplay: () => Promise<{ ok: boolean; code?: string }>;
   releaseDisplay: () => Promise<{ ok: boolean }>;
   leaveGroup: () => Promise<void>;
   sendTrackingFrame: (packet: RelayedHandFramePacket) => void;
   sendBinaryTrackingFrame: (cameraId: string, bin: ArrayBuffer) => void;
+  sendWebRtcOffer: (cameraId: string, sdp: RTCSessionDescriptionInit) => void;
+  sendWebRtcAnswer: (
+    targetSocketId: string,
+    sdp: RTCSessionDescriptionInit
+  ) => void;
+  sendWebRtcIce: (
+    candidate: RTCIceCandidateInit | null,
+    targetSocketId?: string
+  ) => void;
+  subscribeWebRtcSignaling: (handlers: WebRtcSignalingHandlers) => () => void;
+  requestMarkerCalibration: (req: MarkerCalibrationRequest) => void;
+  sendMarkerCalibrationPose: (pose: MarkerCalibrationPosePayload) => void;
+  subscribeMarkerCalibration: (
+    handlers: MarkerCalibrationHandlers
+  ) => () => void;
   pingLatency: () => Promise<number | null>;
   subscribeTrackingEvents: (handlers: TrackingEventHandlers) => () => void;
   isConnected: () => boolean;
@@ -77,6 +148,8 @@ export function connectGroupSocket(
   });
 
   const trackingListeners = new Set<TrackingEventHandlers>();
+  const webrtcListeners = new Set<WebRtcSignalingHandlers>();
+  const calibrationListeners = new Set<MarkerCalibrationHandlers>();
 
   socket.on('tracking:frame', (packet: RelayedHandFramePacket) => {
     trackingListeners.forEach((h) => h.onFrame?.(packet));
@@ -88,12 +161,50 @@ export function connectGroupSocket(
 
   socket.on(
     'tracking:camera-offline',
-    (payload: { cameraId: string; senderAccountId?: string }) => {
+    (payload: {
+      cameraId: string;
+      senderAccountId?: string;
+      fromSocketId?: string;
+    }) => {
       trackingListeners.forEach((h) => h.onCameraOffline?.(payload));
     }
   );
 
+  socket.on('webrtc:offer', (envelope: WebRtcOfferEnvelope) => {
+    webrtcListeners.forEach((h) => h.onOffer?.(envelope));
+  });
+
+  socket.on('webrtc:answer', (envelope: WebRtcAnswerEnvelope) => {
+    webrtcListeners.forEach((h) => h.onAnswer?.(envelope));
+  });
+
+  socket.on('webrtc:ice', (envelope: WebRtcIceEnvelope) => {
+    webrtcListeners.forEach((h) => h.onIce?.(envelope));
+  });
+
+  socket.on(
+    'webrtc:display-ready',
+    (payload: { displaySocketId: string }) => {
+      webrtcListeners.forEach((h) => h.onDisplayReady?.(payload));
+    }
+  );
+
+  socket.on(
+    'calibration:start-marker',
+    (req: MarkerCalibrationRequest) => {
+      calibrationListeners.forEach((h) => h.onStartMarkerScan?.(req));
+    }
+  );
+
+  socket.on(
+    'calibration:marker-pose',
+    (pose: MarkerCalibrationPosePayload) => {
+      calibrationListeners.forEach((h) => h.onMarkerPose?.(pose));
+    }
+  );
+
   return {
+    rawSocket: socket,
     claimDisplay(): Promise<{ ok: boolean; code?: string }> {
       return new Promise((resolve) => {
         if (!socket.connected) {
@@ -154,6 +265,53 @@ export function connectGroupSocket(
       socket.volatile.emit('tracking:frame-bin', { cameraId, bin });
     },
 
+    sendWebRtcOffer(cameraId: string, sdp: RTCSessionDescriptionInit): void {
+      if (!socket.connected) return;
+      socket.emit('webrtc:offer', { cameraId, sdp });
+    },
+
+    sendWebRtcAnswer(
+      targetSocketId: string,
+      sdp: RTCSessionDescriptionInit
+    ): void {
+      if (!socket.connected) return;
+      socket.emit('webrtc:answer', { targetSocketId, sdp });
+    },
+
+    sendWebRtcIce(
+      candidate: RTCIceCandidateInit | null,
+      targetSocketId?: string
+    ): void {
+      if (!socket.connected) return;
+      socket.emit('webrtc:ice', { targetSocketId, candidate });
+    },
+
+    subscribeWebRtcSignaling(handlers: WebRtcSignalingHandlers): () => void {
+      webrtcListeners.add(handlers);
+      return () => {
+        webrtcListeners.delete(handlers);
+      };
+    },
+
+    requestMarkerCalibration(req: MarkerCalibrationRequest): void {
+      if (!socket.connected) return;
+      socket.emit('calibration:start-marker', req);
+    },
+
+    sendMarkerCalibrationPose(pose: MarkerCalibrationPosePayload): void {
+      if (!socket.connected) return;
+      socket.emit('calibration:marker-pose', pose);
+    },
+
+    subscribeMarkerCalibration(
+      handlers: MarkerCalibrationHandlers
+    ): () => void {
+      calibrationListeners.add(handlers);
+      return () => {
+        calibrationListeners.delete(handlers);
+      };
+    },
+
     pingLatency(): Promise<number | null> {
       return new Promise((resolve) => {
         if (!socket.connected) {
@@ -193,6 +351,8 @@ export function connectGroupSocket(
 
     disconnect(): void {
       trackingListeners.clear();
+      webrtcListeners.clear();
+      calibrationListeners.clear();
       socket.removeAllListeners();
       socket.disconnect();
     },

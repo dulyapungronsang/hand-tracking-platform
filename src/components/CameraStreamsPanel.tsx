@@ -124,13 +124,15 @@ export default function CameraStreamsPanel({
                       {stream.label}
                     </span>
                     <span
-                      className={`shrink-0 rounded border px-1.5 py-0.2 text-[9px] ${
-                        stream.isLocal
+                      className={`shrink-0 rounded border px-1.5 py-0.2 text-[9px] font-semibold ${
+                        stream.transport === 'LOCAL'
                           ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
-                          : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                          : stream.transport === 'P2P'
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
                       }`}
                     >
-                      {stream.isLocal ? 'LOCAL' : 'REMOTE'}
+                      {stream.transport}
                     </span>
                   </div>
 
@@ -171,7 +173,9 @@ export default function CameraStreamsPanel({
                   </div>
 
                   <div className="rounded bg-zinc-900/90 px-1.5 py-1">
-                    <div className="text-zinc-500">LATENCY</div>
+                    <div className="text-zinc-500">
+                      LATENCY ({stream.transport})
+                    </div>
                     <div className="text-zinc-200">
                       {stream.isLocal
                         ? '0 ms'

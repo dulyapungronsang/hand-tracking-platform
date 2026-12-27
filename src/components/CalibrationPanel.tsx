@@ -1,20 +1,40 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { LOCAL_DISPLAY_CAMERA_ID } from '../hooks/useTrackingStream';
 import { HandWorkspaceMapper } from '../scene/handMapping';
 import type { CameraStreamEntry, SourceSelection } from '../types/stream';
+import {
+  averageSolvedMarkerPoses,
+  captureVideoSnapshotDataUrl,
+  DEFAULT_HORIZONTAL_FOV_DEG,
+  detectMarkerCorners,
+  estimateCameraIntrinsics,
+  getArucoMarkerSvg,
+  solveManualFourCornerPose,
+  solveMarkerCameraPose,
+  type NormalizedCorner2D,
+  type OrderedQuadCorners,
+  type SolvedMarkerPose,
+} from '../vision/arucoDetector';
 import {
   CALIBRATION_DURATION_MS,
   CALIBRATION_MIN_VALID_SAMPLES,
   CALIBRATION_TARGET_SAMPLES,
   computeSampleRigidTransform,
+  createArucoCameraCalibration,
   createReferenceCalibration,
   extractOpenPalmFrameFromPacket,
   solveAverageCalibration,
   ZERO_CALIBRATION_TRIM,
+  type CalibrationMethod,
   type CalibrationSamplePair,
   type CameraCalibration,
   type ManualCalibrationTrim,
 } from '../vision/calibration';
+
+const ARUCO_SCAN_DURATION_MS = 2000;
+const ARUCO_MAX_SAMPLES = 15;
+const CORNER_LABELS = ['TL', 'TR', 'BR', 'BL'] as const;
 
 export interface CalibrationPanelProps {
   streams: CameraStreamEntry[];
@@ -23,6 +43,19 @@ export interface CalibrationPanelProps {
   onChangeReferenceCamera: (cameraId: string) => void;
   calibrations: Map<string, CameraCalibration>;
   contributingCameras: string[];
+  meanTriangulationErrorMeters?: number | null;
+  triangulationEnabled: boolean;
+  onToggleTriangulation: () => void;
+  ikEnabled: boolean;
+  onToggleIK: () => void;
+  localVideoRef?: React.RefObject<HTMLVideoElement | null>;
+  localCameraRunning?: boolean;
+  onLocalMarkerCorners?: (corners: OrderedQuadCorners | null) => void;
+  onTriggerGroupMarkerScan?: (
+    markerSizeMeters: number,
+    durationMs: number
+  ) => void;
+  onSaveArucoCalibration: (cal: CameraCalibration) => void;
   sourceSelection: SourceSelection;
   onSelectSource: (selection: SourceSelection) => void;
   debugOverlay: boolean;
@@ -50,6 +83,16 @@ export default function CalibrationPanel({
   onChangeReferenceCamera,
   calibrations,
   contributingCameras,
+  meanTriangulationErrorMeters = null,
+  triangulationEnabled,
+  onToggleTriangulation,
+  ikEnabled,
+  onToggleIK,
+  localVideoRef,
+  localCameraRunning = false,
+  onLocalMarkerCorners,
+  onTriggerGroupMarkerScan,
+  onSaveArucoCalibration,
   sourceSelection,
   onSelectSource,
   debugOverlay,
@@ -61,26 +104,346 @@ export default function CalibrationPanel({
   onClearAllCalibrations,
 }: CalibrationPanelProps) {
   const [expanded, setExpanded] = useState(true);
+  const [calibrationMethod, setCalibrationMethod] =
+    useState<CalibrationMethod>('ARUCO');
+  const [markerSizeCm, setMarkerSizeCm] = useState<number>(10);
+  const [localFovDeg, setLocalFovDeg] = useState<number>(
+    DEFAULT_HORIZONTAL_FOV_DEG
+  );
+  const [markerModalOpen, setMarkerModalOpen] = useState(false);
+
+  // Manual 4-corner fallback modal state (for Display's local camera)
+  const [manualSnapshot, setManualSnapshot] = useState<{
+    dataUrl: string;
+    videoWidth: number;
+    videoHeight: number;
+  } | null>(null);
+  const [manualCorners, setManualCorners] = useState<NormalizedCorner2D[]>([]);
+  const [manualError, setManualError] = useState<string | null>(null);
+
   const [tuningCameraId, setTuningCameraId] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [progress, setProgress] = useState<CaptureProgress>({
-    remainingSec: 3.0,
+    remainingSec: 2.0,
     collectedSamples: 0,
-    targetSamples: CALIBRATION_TARGET_SAMPLES,
+    targetSamples: ARUCO_MAX_SAMPLES,
   });
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const captureTimerRef = useRef<number | null>(null);
+  const calibrationsLiveRef = useRef(calibrations);
+  calibrationsLiveRef.current = calibrations;
 
   useEffect(() => {
     return () => {
       if (captureTimerRef.current !== null) {
         window.clearInterval(captureTimerRef.current);
       }
+      onLocalMarkerCorners?.(null);
     };
-  }, []);
+  }, [onLocalMarkerCorners]);
 
-  const startCalibrationCapture = () => {
+  const markerSizeMeters = Math.min(1.0, Math.max(0.02, markerSizeCm / 100));
+
+  const startArucoScanAll = () => {
+    if (capturing) return;
+
+    const onlineRemoteCount = streams.filter(
+      (s) => !s.isLocal && s.status === 'ONLINE'
+    ).length;
+    const hasLocalVideo = Boolean(
+      localCameraRunning &&
+        localVideoRef?.current &&
+        localVideoRef.current.readyState >= 2
+    );
+
+    if (onlineRemoteCount === 0 && !hasLocalVideo) {
+      setStatusMessage(
+        'No active camera available. Enable Local Detector or connect a remote Detector first.'
+      );
+      return;
+    }
+
+    // 1. Trigger remote Detector 2s local marker scans over Socket.IO
+    if (onlineRemoteCount > 0) {
+      onTriggerGroupMarkerScan?.(markerSizeMeters, ARUCO_SCAN_DURATION_MS);
+    }
+
+    const scanStartedAtUnix = Date.now();
+    setCapturing(true);
+    setProgress({
+      remainingSec: ARUCO_SCAN_DURATION_MS / 1000,
+      collectedSamples: 0,
+      targetSamples: ARUCO_MAX_SAMPLES,
+    });
+    setStatusMessage(
+      'Keep ArUco Marker ID 0 flat on the table in view of cameras (2s)...'
+    );
+
+    const startMs = performance.now();
+    const localPoses: SolvedMarkerPose[] = [];
+
+    captureTimerRef.current = window.setInterval(() => {
+      const nowMs = performance.now();
+      const elapsedMs = nowMs - startMs;
+      const remainingSec = Math.max(
+        0,
+        (ARUCO_SCAN_DURATION_MS - elapsedMs) / 1000
+      );
+
+      if (
+        hasLocalVideo &&
+        localVideoRef?.current &&
+        localPoses.length < ARUCO_MAX_SAMPLES
+      ) {
+        const videoEl = localVideoRef.current;
+        const corners = detectMarkerCorners(videoEl);
+        if (corners) {
+          onLocalMarkerCorners?.(corners);
+          const intrinsics = estimateCameraIntrinsics(
+            videoEl.videoWidth || 640,
+            videoEl.videoHeight || 480,
+            localFovDeg
+          );
+          const solved = solveMarkerCameraPose(
+            corners,
+            intrinsics,
+            markerSizeMeters
+          );
+          if (solved) {
+            localPoses.push(solved);
+          }
+        }
+      }
+
+      // Count newly arrived remote ArUco calibrations during this scan
+      let newlySolvedRemote = 0;
+      calibrationsLiveRef.current.forEach((cal) => {
+        if (
+          cal.cameraId !== LOCAL_DISPLAY_CAMERA_ID &&
+          cal.method === 'ARUCO' &&
+          cal.calibratedAt >= scanStartedAtUnix - 150
+        ) {
+          newlySolvedRemote += 1;
+        }
+      });
+
+      const sampleScore = hasLocalVideo
+        ? localPoses.length
+        : Math.min(
+            ARUCO_MAX_SAMPLES,
+            Math.round((elapsedMs / ARUCO_SCAN_DURATION_MS) * ARUCO_MAX_SAMPLES)
+          );
+
+      setProgress({
+        remainingSec: Number(remainingSec.toFixed(1)),
+        collectedSamples: sampleScore,
+        targetSamples: ARUCO_MAX_SAMPLES,
+      });
+
+      const localDone = !hasLocalVideo || localPoses.length >= ARUCO_MAX_SAMPLES;
+      const remoteDone =
+        onlineRemoteCount === 0 || newlySolvedRemote >= onlineRemoteCount;
+
+      if (
+        elapsedMs >= ARUCO_SCAN_DURATION_MS ||
+        (localDone && remoteDone && elapsedMs >= 600)
+      ) {
+        if (captureTimerRef.current !== null) {
+          window.clearInterval(captureTimerRef.current);
+          captureTimerRef.current = null;
+        }
+        setCapturing(false);
+
+        let localSolved = false;
+        let localErrPx = 0;
+        if (localPoses.length > 0) {
+          const averaged = averageSolvedMarkerPoses(localPoses);
+          if (averaged) {
+            const existingTrim =
+              calibrationsLiveRef.current.get(LOCAL_DISPLAY_CAMERA_ID)?.trim ??
+              ZERO_CALIBRATION_TRIM;
+            const localCal = createArucoCameraCalibration({
+              cameraId: LOCAL_DISPLAY_CAMERA_ID,
+              extrinsicElements: averaged.extrinsicElements,
+              intrinsics: averaged.intrinsics,
+              reprojectionErrorPx: averaged.reprojectionErrorPx,
+              markerSizeMeters,
+              sampleCount: localPoses.length,
+              existingTrim,
+            });
+            onSaveArucoCalibration(localCal);
+            localSolved = true;
+            localErrPx = averaged.reprojectionErrorPx;
+          }
+        }
+
+        window.setTimeout(() => {
+          onLocalMarkerCorners?.(null);
+        }, 900);
+
+        let remoteSolvedFinal = 0;
+        calibrationsLiveRef.current.forEach((cal) => {
+          if (
+            cal.cameraId !== LOCAL_DISPLAY_CAMERA_ID &&
+            cal.method === 'ARUCO' &&
+            cal.calibratedAt >= scanStartedAtUnix - 150
+          ) {
+            remoteSolvedFinal += 1;
+          }
+        });
+
+        const totalSolved = (localSolved ? 1 : 0) + remoteSolvedFinal;
+        if (totalSolved > 0) {
+          const parts: string[] = [];
+          if (localSolved) {
+            parts.push(
+              `Local ±${localErrPx.toFixed(1)}px (${localPoses.length} frames)`
+            );
+          }
+          if (remoteSolvedFinal > 0) {
+            parts.push(`${remoteSolvedFinal} remote Detector(s)`);
+          }
+          setStatusMessage(
+            `ArUco calibrated (${parts.join(' + ')}) to Table Origin (0,0,0).`
+          );
+        } else if (onlineRemoteCount > 0 && !hasLocalVideo) {
+          setStatusMessage(
+            'Awaiting remote Detector marker pose(s)... If harsh glare blocks detection, use Manual 4-Corner on the Detector.'
+          );
+        } else {
+          setStatusMessage(
+            'Marker ID 0 not detected. Ensure flat lighting with white border visible, or click "MANUAL 4-CORNER".'
+          );
+        }
+      }
+    }, 90);
+  };
+
+  const handleOpenManualLocalModal = () => {
+    if (!localVideoRef?.current || !localCameraRunning) return;
+    const snap = captureVideoSnapshotDataUrl(localVideoRef.current);
+    if (!snap) {
+      setStatusMessage('Local video frame not ready yet.');
+      return;
+    }
+    setManualSnapshot(snap);
+    setManualCorners([]);
+    setManualError(null);
+  };
+
+  const handleManualImageClick = (
+    e: React.MouseEvent<HTMLDivElement, MouseEvent>
+  ) => {
+    if (manualCorners.length >= 4) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const u = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const v = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    setManualCorners((prev) => [...prev, { u, v }]);
+    setManualError(null);
+  };
+
+  const handleApplyManualFourCorners = () => {
+    if (!manualSnapshot || manualCorners.length !== 4) return;
+    const quad: OrderedQuadCorners = [
+      manualCorners[0],
+      manualCorners[1],
+      manualCorners[2],
+      manualCorners[3],
+    ];
+    const solved = solveManualFourCornerPose(
+      quad,
+      manualSnapshot.videoWidth,
+      manualSnapshot.videoHeight,
+      localFovDeg,
+      markerSizeMeters
+    );
+    if (!solved) {
+      setManualError(
+        'Invalid corner geometry. Click outer black marker square corners clockwise: TL → TR → BR → BL.'
+      );
+      return;
+    }
+
+    const existingTrim =
+      calibrationsLiveRef.current.get(LOCAL_DISPLAY_CAMERA_ID)?.trim ??
+      ZERO_CALIBRATION_TRIM;
+    const localCal = createArucoCameraCalibration({
+      cameraId: LOCAL_DISPLAY_CAMERA_ID,
+      extrinsicElements: solved.extrinsicElements,
+      intrinsics: solved.intrinsics,
+      reprojectionErrorPx: solved.reprojectionErrorPx,
+      markerSizeMeters,
+      sampleCount: 1,
+      existingTrim,
+    });
+    onSaveArucoCalibration(localCal);
+    onLocalMarkerCorners?.(quad);
+    window.setTimeout(() => onLocalMarkerCorners?.(null), 1500);
+    setManualSnapshot(null);
+    setManualCorners([]);
+    setStatusMessage(
+      `Manual 4-Corner ArUco calibrated (Local ±${solved.reprojectionErrorPx.toFixed(1)}px).`
+    );
+  };
+
+  const handlePrintMarker = () => {
+    const svg = getArucoMarkerSvg(0);
+    const sizeCm = Math.max(4, Math.min(30, markerSizeCm));
+    // Outer SVG viewBox has 8 units wide where the 6x6 black border spans 6/8 of width
+    const totalSvgCm = ((sizeCm * 8) / 6).toFixed(2);
+    const win = window.open('', '_blank', 'width=680,height=760');
+    if (!win) return;
+    win.document.write(`<!doctype html>
+<html>
+<head>
+  <title>ArUco Marker DICT_4X4_50 ID 0 (${sizeCm} cm)</title>
+  <style>
+    @page { margin: 12mm; }
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      margin: 0;
+      padding: 20px;
+      background: #ffffff;
+      color: #18181b;
+    }
+    .marker-box {
+      width: ${totalSvgCm}cm;
+      max-width: 92vw;
+    }
+    .marker-box svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .meta {
+      margin-top: 12px;
+      font-size: 12px;
+      text-align: center;
+      color: #3f3f46;
+    }
+    @media print {
+      .no-print { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="marker-box">${svg}</div>
+  <div class="meta">
+    <strong>DICT_4X4_50 · ID 0</strong> · Black square side = <strong>${sizeCm} cm</strong> (print at 100% scale, lay flat on table)
+  </div>
+  <script>window.onload = () => { setTimeout(() => window.print(), 180); };</script>
+</body>
+</html>`);
+    win.document.close();
+  };
+
+  const startPalmCalibrationCapture = () => {
     if (capturing) return;
 
     const liveMap = streamEntriesRef.current;
@@ -172,7 +535,6 @@ export default function CalibrationPanel({
               return;
             }
 
-            // Ensure we sample distinct frames rather than duplicate rAF ticks
             const pktTs = targetEntry.lastPacket.timestamp;
             if (lastPacketTsByCam.get(camId) === pktTs) {
               return;
@@ -235,7 +597,6 @@ export default function CalibrationPanel({
         }
       }
 
-      // Compute UI sample progress
       let maxSamples = 0;
       let allTargetsFull = samplesByCam.size > 0;
       samplesByCam.forEach((list) => {
@@ -249,7 +610,10 @@ export default function CalibrationPanel({
           samplesByCam.size === 0
             ? Math.min(
                 CALIBRATION_TARGET_SAMPLES,
-                Math.round((elapsedMs / CALIBRATION_DURATION_MS) * CALIBRATION_TARGET_SAMPLES)
+                Math.round(
+                  (elapsedMs / CALIBRATION_DURATION_MS) *
+                    CALIBRATION_TARGET_SAMPLES
+                )
               )
             : maxSamples,
         targetSamples: CALIBRATION_TARGET_SAMPLES,
@@ -293,7 +657,7 @@ export default function CalibrationPanel({
           );
         } else if (calibratedTargets > 0 && insufficientTargets === 0) {
           setStatusMessage(
-            `Calibrated ${calibratedTargets} secondary camera(s) to World Space. Switched to FUSED mode.`
+            `Open-Palm calibrated ${calibratedTargets} secondary camera(s). Switched to FUSED mode.`
           );
         } else if (calibratedTargets > 0) {
           setStatusMessage(
@@ -310,6 +674,9 @@ export default function CalibrationPanel({
 
   const contributingSet = new Set(contributingCameras);
   const hasCalibrated = calibrations.size > 0;
+  const arucoCalibratedCount = Array.from(calibrations.values()).filter(
+    (c) => c.method === 'ARUCO'
+  ).length;
 
   return (
     <section className="rounded border border-zinc-800 bg-zinc-900/50 font-mono">
@@ -389,67 +756,250 @@ export default function CalibrationPanel({
             </div>
           </div>
 
-          {/* Reference Camera Selector */}
-          <div>
-            <label
-              htmlFor="ref-camera-select"
-              className="mb-1 block text-[10px] text-zinc-500"
-            >
-              REFERENCE CAMERA (WORLD ORIGIN)
-            </label>
-            <select
-              id="ref-camera-select"
-              value={referenceCameraId ?? ''}
-              disabled={capturing || streams.length === 0}
-              onChange={(e) => onChangeReferenceCamera(e.target.value)}
-              className="h-8 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
-            >
-              {streams.length === 0 ? (
-                <option value="">No cameras connected</option>
-              ) : (
-                streams.map((s) => (
-                  <option key={s.cameraId} value={s.cameraId}>
-                    {s.label} ({s.isLocal ? 'LOCAL' : 'REMOTE'})
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
-          {/* 3-Second Calibrate All & Clear Actions */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={capturing || streams.length === 0}
-              onClick={startCalibrationCapture}
-              className="flex-1 rounded border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
-            >
-              {capturing
-                ? `CALIBRATING (${progress.remainingSec.toFixed(1)}s)...`
-                : hasCalibrated
-                  ? 'RECALIBRATE ALL (3s)'
-                  : 'CALIBRATE ALL CAMERAS (3s)'}
-            </button>
-
-            {hasCalibrated && !capturing && (
+          {/* Phase 8 A/B Toggles: 2D-to-3D Triangulation & Finger IK Guard */}
+          <div className="space-y-1.5 rounded border border-zinc-800 bg-zinc-950 p-2 text-[10px]">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  onClearAllCalibrations();
-                  setStatusMessage('Cleared saved group calibrations.');
-                }}
-                className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[10px] text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                onClick={onToggleTriangulation}
+                aria-pressed={triangulationEnabled}
+                className={`rounded border px-2 py-1 font-semibold transition-colors ${
+                  triangulationEnabled
+                    ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                }`}
               >
-                CLEAR
+                2D→3D TRIANGULATION: {triangulationEnabled ? 'ON' : 'OFF'}
               </button>
-            )}
+              <button
+                type="button"
+                onClick={onToggleIK}
+                aria-pressed={ikEnabled}
+                className={`rounded border px-2 py-1 font-semibold transition-colors ${
+                  ikEnabled
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                FINGER IK GUARD: {ikEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between pt-0.5 text-[10px]">
+              <span className="text-zinc-500">MEAN TRIANGULATION ERROR</span>
+              <span
+                className={
+                  meanTriangulationErrorMeters !== null
+                    ? 'font-semibold text-cyan-300'
+                    : 'text-zinc-500'
+                }
+              >
+                {meanTriangulationErrorMeters !== null
+                  ? `±${(meanTriangulationErrorMeters * 100).toFixed(1)} cm`
+                  : arucoCalibratedCount >= 2
+                    ? 'AWAITING ≥2 CAM RAYS'
+                    : '— (CALIBRATE ≥2 ARUCO)'}
+              </span>
+            </div>
           </div>
+
+          {/* Calibration Solver Switch: ArUco Table vs Open Palm */}
+          <div>
+            <div className="mb-1 text-[10px] text-zinc-500">
+              CALIBRATION METHOD
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded border border-zinc-800 bg-zinc-950 p-1 text-[10px]">
+              <button
+                type="button"
+                disabled={capturing}
+                onClick={() => setCalibrationMethod('ARUCO')}
+                className={`rounded py-1 font-semibold transition-colors ${
+                  calibrationMethod === 'ARUCO'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                ARUCO TABLE (ID 0)
+              </button>
+              <button
+                type="button"
+                disabled={capturing}
+                onClick={() => setCalibrationMethod('PALM')}
+                className={`rounded py-1 font-semibold transition-colors ${
+                  calibrationMethod === 'PALM'
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                OPEN PALM (FALLBACK)
+              </button>
+            </div>
+          </div>
+
+          {calibrationMethod === 'ARUCO' ? (
+            <div className="space-y-2.5 rounded border border-zinc-800/90 bg-zinc-950/70 p-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="aruco-size-cm"
+                    className="mb-1 block text-[10px] text-zinc-500"
+                  >
+                    MARKER SIZE (CM)
+                  </label>
+                  <input
+                    id="aruco-size-cm"
+                    type="number"
+                    min={2}
+                    max={100}
+                    step={0.5}
+                    disabled={capturing}
+                    value={markerSizeCm}
+                    onChange={(e) =>
+                      setMarkerSizeCm(
+                        Math.max(2, Math.min(100, Number(e.target.value) || 10))
+                      )
+                    }
+                    className="h-8 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="local-fov-slider"
+                    className="mb-1 flex justify-between text-[10px] text-zinc-500"
+                  >
+                    <span>LOCAL CAM HFOV</span>
+                    <span className="text-zinc-300">{localFovDeg}°</span>
+                  </label>
+                  <input
+                    id="local-fov-slider"
+                    type="range"
+                    min={40}
+                    max={100}
+                    step={1}
+                    disabled={capturing}
+                    value={localFovDeg}
+                    onChange={(e) => setLocalFovDeg(Number(e.target.value))}
+                    className="mt-2 h-1.5 w-full accent-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMarkerModalOpen(true)}
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[10px] font-semibold text-zinc-200 hover:border-zinc-500 hover:bg-zinc-800"
+                >
+                  SHOW / PRINT MARKER (ID 0)
+                </button>
+
+                {localCameraRunning && (
+                  <button
+                    type="button"
+                    disabled={capturing}
+                    onClick={handleOpenManualLocalModal}
+                    title="Click 4 marker corners manually if glare prevents auto-detection"
+                    className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1.5 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50"
+                  >
+                    MANUAL 4-PT
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={capturing || (streams.length === 0 && !localCameraRunning)}
+                  onClick={startArucoScanAll}
+                  className="flex-1 rounded border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  {capturing
+                    ? `SCANNING MARKER (${progress.remainingSec.toFixed(1)}s)...`
+                    : 'SCAN MARKER ON ALL CAMERAS (2s)'}
+                </button>
+
+                {hasCalibrated && !capturing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearAllCalibrations();
+                      setStatusMessage('Cleared saved group calibrations.');
+                    }}
+                    className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[10px] text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                  >
+                    CLEAR
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {/* Phase 5 Fallback: Reference Camera Selector & Open-Palm Capture */}
+              <div>
+                <label
+                  htmlFor="ref-camera-select"
+                  className="mb-1 block text-[10px] text-zinc-500"
+                >
+                  REFERENCE CAMERA (WORLD ORIGIN)
+                </label>
+                <select
+                  id="ref-camera-select"
+                  value={referenceCameraId ?? ''}
+                  disabled={capturing || streams.length === 0}
+                  onChange={(e) => onChangeReferenceCamera(e.target.value)}
+                  className="h-8 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+                >
+                  {streams.length === 0 ? (
+                    <option value="">No cameras connected</option>
+                  ) : (
+                    streams.map((s) => (
+                      <option key={s.cameraId} value={s.cameraId}>
+                        {s.label} ({s.isLocal ? 'LOCAL' : 'REMOTE'})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={capturing || streams.length === 0}
+                  onClick={startPalmCalibrationCapture}
+                  className="flex-1 rounded border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  {capturing
+                    ? `CALIBRATING PALM (${progress.remainingSec.toFixed(1)}s)...`
+                    : hasCalibrated
+                      ? 'RECALIBRATE PALM (3s)'
+                      : 'CALIBRATE ALL CAMERAS (3s)'}
+                </button>
+
+                {hasCalibrated && !capturing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearAllCalibrations();
+                      setStatusMessage('Cleared saved group calibrations.');
+                    }}
+                    className="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[10px] text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                  >
+                    CLEAR
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Progress Bar & Prompt During Capture */}
           {capturing && (
             <div className="space-y-1.5 rounded border border-amber-500/40 bg-amber-950/20 p-2.5 text-[10px]">
               <div className="flex justify-between text-amber-200">
-                <span>Hold one open palm steady in shared view</span>
+                <span>
+                  {calibrationMethod === 'ARUCO'
+                    ? 'Keep ArUco ID 0 flat on table in view'
+                    : 'Hold one open palm steady in shared view'}
+                </span>
                 <span>
                   Samples: {progress.collectedSamples}/{progress.targetSamples}
                 </span>
@@ -478,15 +1028,21 @@ export default function CalibrationPanel({
           {streams.length > 0 && (
             <div className="space-y-1.5 border-t border-zinc-800 pt-2.5">
               {streams.map((stream) => {
-                const isRef = stream.cameraId === referenceCameraId;
                 const cal = calibrations.get(stream.cameraId);
-                const isAlignedToRef =
+                const isAruco = Boolean(cal && cal.method === 'ARUCO');
+                const isRef =
+                  !isAruco && stream.cameraId === referenceCameraId;
+                const isPalmAligned =
+                  !isAruco &&
                   !isRef &&
                   Boolean(
                     cal &&
                       (!referenceCameraId ||
                         cal.referenceCameraId === referenceCameraId)
                   );
+                const canTrimOrReset = Boolean(
+                  cal && (isAruco || isPalmAligned)
+                );
                 const isContributing =
                   sourceSelection.mode === 'FUSED' &&
                   contributingSet.has(stream.cameraId);
@@ -518,13 +1074,17 @@ export default function CalibrationPanel({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
-                        {isRef ? (
-                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
-                            REF
+                        {isAruco && cal ? (
+                          <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-300">
+                            ARUCO ±{(cal.reprojectionErrorPx ?? 0).toFixed(1)}px
                           </span>
-                        ) : isAlignedToRef && cal ? (
+                        ) : isRef && cal ? (
+                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                            PALM REF
+                          </span>
+                        ) : isPalmAligned && cal ? (
                           <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
-                            CALIBRATED ±{(cal.residualErrorMeters * 100).toFixed(1)}cm
+                            PALM ±{(cal.residualErrorMeters * 100).toFixed(1)}cm
                           </span>
                         ) : (
                           <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[9px] text-zinc-400">
@@ -532,7 +1092,7 @@ export default function CalibrationPanel({
                           </span>
                         )}
 
-                        {isAlignedToRef && cal && (
+                        {canTrimOrReset && cal && (
                           <>
                             <button
                               type="button"
@@ -560,7 +1120,7 @@ export default function CalibrationPanel({
                     </div>
 
                     {/* Optional Lightweight Manual Fine-Tune Trim Sliders */}
-                    {isTuning && isAlignedToRef && cal && (
+                    {isTuning && canTrimOrReset && cal && (
                       <div className="mt-2 space-y-1.5 border-t border-zinc-800 pt-2">
                         {(
                           [
@@ -616,6 +1176,154 @@ export default function CalibrationPanel({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Printable / Tablet-Displayable Canonical ArUco Marker ID 0 Modal */}
+      {markerModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded border border-zinc-700 bg-zinc-950 p-4 font-mono shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-zinc-800 pb-2">
+              <span className="text-xs font-semibold text-zinc-100">
+                CANONICAL ARUCO MARKER · DICT_4X4_50 (ID 0)
+              </span>
+              <button
+                type="button"
+                onClick={() => setMarkerModalOpen(false)}
+                className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+              >
+                CLOSE
+              </button>
+            </div>
+
+            <div
+              className="mx-auto w-64 sm:w-72 rounded bg-white p-2 shadow-inner"
+              dangerouslySetInnerHTML={{ __html: getArucoMarkerSvg(0) }}
+            />
+
+            <p className="mt-3 text-[11px] leading-relaxed text-zinc-400">
+              Place flat on your table (printed on paper or shown full-brightness
+              on a flat tablet). Measure the outer <strong>black square</strong>{' '}
+              side length in cm and enter it in <strong>Marker Size (cm)</strong>{' '}
+              (current: <strong className="text-zinc-200">{markerSizeCm} cm</strong>).
+            </p>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handlePrintMarker}
+                className="rounded border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+              >
+                PRINT MARKER ({markerSizeCm} CM)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarkerModalOpen(false)}
+                className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                DONE
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manual 4-Corner Snapshot Clicker Modal (Local Camera Fallback) */}
+      {manualSnapshot && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded border border-zinc-700 bg-zinc-950 p-4 font-mono shadow-2xl">
+            <div className="mb-2.5 flex items-center justify-between border-b border-zinc-800 pb-2">
+              <span className="text-xs font-semibold text-cyan-300">
+                MANUAL 4-CORNER ARUCO FALLBACK (RAW UNMIRRORED FRAME)
+              </span>
+              <button
+                type="button"
+                onClick={() => setManualSnapshot(null)}
+                className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+              >
+                CANCEL
+              </button>
+            </div>
+
+            <div className="mb-2 text-[11px] text-zinc-300">
+              Click the 4 outer corners of the black marker square clockwise:{' '}
+              <strong className="text-emerald-300">
+                1:TL (▲ Top-Left) → 2:TR → 3:BR → 4:BL
+              </strong>{' '}
+              ({manualCorners.length}/4 selected)
+            </div>
+
+            <div
+              onClick={handleManualImageClick}
+              className="relative mx-auto cursor-crosshair select-none overflow-hidden rounded border border-zinc-700 bg-black"
+              style={{
+                aspectRatio: `${manualSnapshot.videoWidth} / ${manualSnapshot.videoHeight}`,
+                maxHeight: '58vh',
+              }}
+            >
+              <img
+                src={manualSnapshot.dataUrl}
+                alt="Frozen calibration frame"
+                draggable={false}
+                className="h-full w-full object-fill"
+              />
+              {manualCorners.map((pt, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    left: `${pt.u * 100}%`,
+                    top: `${pt.v * 100}%`,
+                  }}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                >
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full border border-black bg-emerald-400 text-[10px] font-bold text-black shadow">
+                    {CORNER_LABELS[idx]}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {manualError && (
+              <div className="mt-2 rounded border border-rose-500/40 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-300">
+                {manualError}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={manualCorners.length === 0}
+                  onClick={() =>
+                    setManualCorners((prev) => prev.slice(0, prev.length - 1))
+                  }
+                  className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  UNDO POINT
+                </button>
+                <button
+                  type="button"
+                  disabled={manualCorners.length === 0}
+                  onClick={() => {
+                    setManualCorners([]);
+                    setManualError(null);
+                  }}
+                  className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  RESET
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={manualCorners.length !== 4}
+                onClick={handleApplyManualFourCorners}
+                className="rounded border border-emerald-500/50 bg-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+              >
+                SOLVE CAMERA POSE
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

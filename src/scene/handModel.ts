@@ -427,10 +427,14 @@ export class HandModelManager {
       const slot = this.ensureFrustumSlot(i);
       const hex = this.getColorForCamera(pose.cameraId, pose.isReference);
       slot.frustumMat.color.setHex(hex);
-      slot.group.matrix.multiplyMatrices(
-        pose.worldMatrix,
-        this.tmpLocalCamOffset
-      );
+      if (pose.isAruco) {
+        slot.group.matrix.copy(pose.worldMatrix);
+      } else {
+        slot.group.matrix.multiplyMatrices(
+          pose.worldMatrix,
+          this.tmpLocalCamOffset
+        );
+      }
       slot.group.visible = true;
     }
     for (let i = poses.length; i < this.debugFrustums.length; i++) {

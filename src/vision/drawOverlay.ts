@@ -1,4 +1,5 @@
 import type { HandFramePacket } from '../types/tracking';
+import type { OrderedQuadCorners } from './arucoDetector';
 
 /**
  * Standard 21-landmark MediaPipe hand skeleton connections.
@@ -156,7 +157,8 @@ export function drawHandOverlay(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement,
   packet: HandFramePacket | null,
-  isMirrored: boolean
+  isMirrored: boolean,
+  markerCorners?: OrderedQuadCorners | null
 ): void {
   const cssWidth = video.clientWidth;
   const cssHeight = video.clientHeight;
@@ -167,7 +169,10 @@ export function drawHandOverlay(
 
   ctx.clearRect(0, 0, cssWidth, cssHeight);
 
-  if (!packet || (packet.hands.length === 0 && !packet.pose)) return;
+  const hasHandsOrPose = Boolean(
+    packet && (packet.hands.length > 0 || Boolean(packet.pose))
+  );
+  if (!hasHandsOrPose && !markerCorners) return;
 
   const rect = getContainedVideoRect(
     cssWidth,
@@ -175,6 +180,45 @@ export function drawHandOverlay(
     video.videoWidth,
     video.videoHeight
   );
+
+  // Draw detected ArUco marker corners ([TL, TR, BR, BL]) when scanning
+  if (markerCorners) {
+    const cornerLabels = ['TL', 'TR', 'BR', 'BL'] as const;
+    const screenPts = markerCorners.map((c) => ({
+      x: rect.offsetX + (isMirrored ? 1 - c.u : c.u) * rect.drawWidth,
+      y: rect.offsetY + c.v * rect.drawHeight,
+    }));
+
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#4ade80';
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(screenPts[0].x, screenPts[0].y);
+    for (let i = 1; i < 4; i++) {
+      ctx.lineTo(screenPts[i].x, screenPts[i].y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < 4; i++) {
+      const pt = screenPts[i];
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = i === 0 ? '#facc15' : '#4ade80';
+      ctx.fill();
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(cornerLabels[i], pt.x + 7, pt.y - 7);
+    }
+  }
+
+  if (!packet) return;
 
   // Draw optional 33-landmark 2D body skeleton underneath hand landmarks
   if (packet.pose && packet.pose.landmarks.length >= 33) {

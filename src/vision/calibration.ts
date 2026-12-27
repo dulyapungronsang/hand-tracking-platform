@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { HandWorkspaceMapper } from '../scene/handMapping';
 import type { RelayedHandFramePacket } from '../types/stream';
+import type { CameraIntrinsics } from './arucoDetector';
+
+export type CalibrationMethod = 'PALM' | 'ARUCO';
 
 export interface ManualCalibrationTrim {
   offsetX: number;
@@ -20,7 +23,11 @@ export interface CameraCalibration {
   cameraId: string;
   referenceCameraId: string;
   isReference: boolean;
+  method?: CalibrationMethod;
   matrixElements: number[]; // 16-element column-major Three.js Matrix4
+  intrinsics?: CameraIntrinsics;
+  reprojectionErrorPx?: number;
+  markerSizeMeters?: number;
   residualErrorMeters: number;
   sampleCount: number;
   calibratedAt: number;
@@ -236,6 +243,7 @@ export function solveAverageCalibration(
     cameraId,
     referenceCameraId,
     isReference: false,
+    method: 'PALM',
     matrixElements: Array.from(avgMatrix.elements),
     residualErrorMeters,
     sampleCount: samples.length,
@@ -252,11 +260,37 @@ export function createReferenceCalibration(
     cameraId: referenceCameraId,
     referenceCameraId,
     isReference: true,
+    method: 'PALM',
     matrixElements: Array.from(identity.elements),
     residualErrorMeters: 0,
     sampleCount: CALIBRATION_TARGET_SAMPLES,
     calibratedAt: Date.now(),
     trim: { ...ZERO_CALIBRATION_TRIM },
+  };
+}
+
+export function createArucoCameraCalibration(params: {
+  cameraId: string;
+  extrinsicElements: number[];
+  intrinsics: CameraIntrinsics;
+  reprojectionErrorPx: number;
+  markerSizeMeters: number;
+  sampleCount?: number;
+  existingTrim?: ManualCalibrationTrim;
+}): CameraCalibration {
+  return {
+    cameraId: params.cameraId,
+    referenceCameraId: 'ARUCO_TABLE_ORIGIN',
+    isReference: false,
+    method: 'ARUCO',
+    matrixElements: [...params.extrinsicElements],
+    intrinsics: { ...params.intrinsics },
+    reprojectionErrorPx: params.reprojectionErrorPx,
+    markerSizeMeters: params.markerSizeMeters,
+    residualErrorMeters: 0,
+    sampleCount: params.sampleCount ?? 1,
+    calibratedAt: Date.now(),
+    trim: { ...(params.existingTrim ?? ZERO_CALIBRATION_TRIM) },
   };
 }
 
@@ -268,7 +302,7 @@ export function composeEffectiveWorldMatrix(
   calibration: CameraCalibration,
   outMatrix: THREE.Matrix4
 ): THREE.Matrix4 {
-  if (calibration.isReference) {
+  if (calibration.isReference && calibration.method !== 'ARUCO') {
     return outMatrix.identity();
   }
 
@@ -382,6 +416,7 @@ export function loadGroupCalibrations(
         Array.isArray(parsed.matrixElements) &&
         parsed.matrixElements.length === 16
       ) {
+        parsed.method = parsed.method === 'ARUCO' ? 'ARUCO' : 'PALM';
         parsed.trim = {
           ...ZERO_CALIBRATION_TRIM,
           ...(parsed.trim ?? {}),

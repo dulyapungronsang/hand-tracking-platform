@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import CalibrationPanel from './components/CalibrationPanel';
 import CameraStreamsPanel from './components/CameraStreamsPanel';
-import DetectorWorkspace from './components/DetectorWorkspace';
+import DetectorWorkspace, {
+  type DetectorMarkerScanSignal,
+} from './components/DetectorWorkspace';
 import GroupLobby from './components/GroupLobby';
 import Scene3D from './components/Scene3D';
+import SharedRoomPanel from './components/SharedRoomPanel';
 import { useCamera } from './hooks/useCamera';
+import {
+  useSharedRoom,
+  type SharedRoomBridge,
+} from './hooks/useSharedRoom';
 import {
   LOCAL_DISPLAY_CAMERA_ID,
   useTrackingStream,
@@ -18,8 +25,11 @@ import {
 import {
   connectGroupSocket,
   type GroupSocketConnection,
+  type MarkerCalibrationPosePayload,
 } from './services/socketClient';
 import type { AuthSession, GroupRole, GroupState } from './types/group';
+import type { SandboxSceneSnapshot } from './types/sandbox';
+import type { SharedRoomState } from './types/sharedRoom';
 import type {
   CameraStreamEntry,
   DisplayReceiveTelemetry,
@@ -35,13 +45,16 @@ import {
   type ResolutionPresetId,
   type TrackingMode,
 } from './types/tracking';
+import type { OrderedQuadCorners } from './vision/arucoDetector';
 import {
   clearGroupCalibrations,
+  createArucoCameraCalibration,
   deleteCameraCalibration,
   loadGroupCalibrations,
   loadPreferredReferenceCamera,
   saveCameraCalibration,
   savePreferredReferenceCamera,
+  ZERO_CALIBRATION_TRIM,
   type CameraCalibration,
   type ManualCalibrationTrim,
 } from './vision/calibration';
@@ -116,6 +129,11 @@ function formatGrabState(state: GrabState): {
   }
 }
 
+interface RemoteMarkerPoseEvent {
+  seq: number;
+  pose: MarkerCalibrationPosePayload;
+}
+
 interface DisplayWorkspaceProps extends AppProps {
   groupCode: string;
   streamEntriesRef: React.MutableRefObject<Map<string, CameraStreamEntry>>;
@@ -124,8 +142,27 @@ interface DisplayWorkspaceProps extends AppProps {
   sourceSelection: SourceSelection;
   onSelectSource: (selection: SourceSelection) => void;
   rxTelemetry: DisplayReceiveTelemetry;
+  remoteMarkerPoseEvent?: RemoteMarkerPoseEvent | null;
+  onTriggerGroupMarkerScan?: (
+    markerSizeMeters: number,
+    durationMs: number
+  ) => void;
   onLocalDisplayFrame: (packet: HandFramePacket, isMirrored: boolean) => void;
   onRemoveLocalDisplayStream: () => void;
+  sharedRoomProps?: {
+    canConnectSharedRoom: boolean;
+    roomState: SharedRoomState | null;
+    inSharedRoom: boolean;
+    isHost: boolean;
+    myAccountId: string | null;
+    busy: boolean;
+    error: string | null;
+    onClearError: () => void;
+    onCreateRoom: (password?: string) => Promise<boolean>;
+    onJoinRoom: (roomCode: string, password?: string) => Promise<boolean>;
+    onLeaveRoom: () => Promise<void>;
+    sharedBridge: SharedRoomBridge;
+  };
 }
 
 function TrackingWorkspace({
@@ -138,8 +175,11 @@ function TrackingWorkspace({
   sourceSelection,
   onSelectSource,
   rxTelemetry,
+  remoteMarkerPoseEvent = null,
+  onTriggerGroupMarkerScan,
   onLocalDisplayFrame,
   onRemoveLocalDisplayStream,
+  sharedRoomProps,
 }: DisplayWorkspaceProps) {
   const {
     videoRef,
@@ -217,16 +257,63 @@ function TrackingWorkspace({
     () => loadPreferredReferenceCamera(groupCode)
   );
   const [debugCalibrationOverlay, setDebugCalibrationOverlay] = useState(false);
+  const [triangulationEnabled, setTriangulationEnabled] = useState(true);
+  const [ikEnabled, setIkEnabled] = useState(true);
+  const localMarkerCornersRef = useRef<OrderedQuadCorners | null>(null);
   const fusedFrameRef = useRef<FusedHandFrame | null>(null);
+  const sandboxSnapshotGetterRef = useRef<(() => SandboxSceneSnapshot) | null>(
+    null
+  );
+  const [inspectorTab, setInspectorTab] = useState<'FRAME' | 'SANDBOX'>(
+    'FRAME'
+  );
   const [fusedSummary, setFusedSummary] = useState<{
     contributingCameras: string[];
     handCount: number;
     activeCameraCount: number;
+    meanTriangulationErrorMeters: number | null;
   }>({
     contributingCameras: [],
     handCount: 0,
     activeCameraCount: 0,
+    meanTriangulationErrorMeters: null,
   });
+
+  const handleSaveArucoCalibration = useCallback(
+    (cal: CameraCalibration) => {
+      const next = new Map(calibrationsRef.current);
+      next.set(cal.cameraId, cal);
+      calibrationsRef.current = next;
+      setCalibrations(next);
+      saveCameraCalibration(groupCode, cal);
+      onSelectSource({ mode: 'FUSED' });
+    },
+    [groupCode, onSelectSource]
+  );
+
+  // Ingest compact solved ArUco marker poses sent from remote Detectors over Socket.IO
+  const lastRemotePoseSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (
+      !remoteMarkerPoseEvent ||
+      remoteMarkerPoseEvent.seq === lastRemotePoseSeqRef.current
+    ) {
+      return;
+    }
+    lastRemotePoseSeqRef.current = remoteMarkerPoseEvent.seq;
+    const { pose } = remoteMarkerPoseEvent;
+    const existingTrim =
+      calibrationsRef.current.get(pose.cameraId)?.trim ?? ZERO_CALIBRATION_TRIM;
+    const remoteCal = createArucoCameraCalibration({
+      cameraId: pose.cameraId,
+      extrinsicElements: pose.extrinsicElements,
+      intrinsics: pose.intrinsics,
+      reprojectionErrorPx: pose.reprojectionErrorPx,
+      markerSizeMeters: pose.markerSizeMeters,
+      existingTrim,
+    });
+    handleSaveArucoCalibration(remoteCal);
+  }, [handleSaveArucoCalibration, remoteMarkerPoseEvent]);
 
   // Reload stored calibrations on group switch & default to FUSED when >= 1 camera is calibrated
   useEffect(() => {
@@ -244,9 +331,16 @@ function TrackingWorkspace({
   useEffect(() => {
     if (sourceSelection.mode !== 'FUSED') {
       setFusedSummary((prev) =>
-        prev.contributingCameras.length === 0 && prev.handCount === 0
+        prev.contributingCameras.length === 0 &&
+        prev.handCount === 0 &&
+        prev.meanTriangulationErrorMeters === null
           ? prev
-          : { contributingCameras: [], handCount: 0, activeCameraCount: 0 }
+          : {
+              contributingCameras: [],
+              handCount: 0,
+              activeCameraCount: 0,
+              meanTriangulationErrorMeters: null,
+            }
       );
       return;
     }
@@ -264,6 +358,7 @@ function TrackingWorkspace({
         contributingCameras: Array.from(contribSet),
         handCount: f.hands.length,
         activeCameraCount: f.activeCameraCount,
+        meanTriangulationErrorMeters: f.meanTriangulationErrorMeters ?? null,
       });
     }, JSON_SAMPLE_MS);
 
@@ -328,7 +423,8 @@ function TrackingWorkspace({
         canvasEl,
         videoEl,
         localPacketRef.current,
-        isMirroredRef.current
+        isMirroredRef.current,
+        localMarkerCornersRef.current
       );
     };
 
@@ -411,7 +507,13 @@ function TrackingWorkspace({
 
           // 2. Render aligned 21-point 2D overlay on local PiP when expanded
           if (pipOpenRef.current) {
-            drawHandOverlay(overlayEl, videoEl, packet, isMirroredRef.current);
+            drawHandOverlay(
+              overlayEl,
+              videoEl,
+              packet,
+              isMirroredRef.current,
+              localMarkerCornersRef.current
+            );
           }
 
           // 3. Accumulate diagnostics in local closure/refs (no React render)
@@ -459,6 +561,11 @@ function TrackingWorkspace({
     if (!inspectorOpen || inspectorPaused) return;
 
     const sample = () => {
+      if (inspectorTab === 'SANDBOX') {
+        const snap = sandboxSnapshotGetterRef.current?.() ?? null;
+        setSampledJson(snap ? JSON.stringify(snap, null, 2) : 'null');
+        return;
+      }
       if (sourceSelection.mode === 'FUSED') {
         const latestFused = fusedFrameRef.current;
         setSampledJson(
@@ -473,7 +580,13 @@ function TrackingWorkspace({
     sample();
     const timer = window.setInterval(sample, JSON_SAMPLE_MS);
     return () => window.clearInterval(timer);
-  }, [frameStream, inspectorOpen, inspectorPaused, sourceSelection.mode]);
+  }, [
+    frameStream,
+    inspectorOpen,
+    inspectorPaused,
+    inspectorTab,
+    sourceSelection.mode,
+  ]);
 
   const handleCopyJson = async () => {
     try {
@@ -586,7 +699,7 @@ function TrackingWorkspace({
                     : 'bg-zinc-600'
                 }`}
               />
-              <span>DISPLAY_STATION // PHASE_06</span>
+              <span>DISPLAY_STATION // PHASE_10</span>
             </div>
             <span
               className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${statusMeta.badgeClass}`}
@@ -701,7 +814,7 @@ function TrackingWorkspace({
               onClick={() => setResetSignal((n) => n + 1)}
               className="h-8 rounded border border-zinc-700 bg-zinc-900 px-2.5 font-mono text-xs text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
             >
-              RESET CUBE
+              RESET SCENE
             </button>
 
             <button
@@ -736,7 +849,11 @@ function TrackingWorkspace({
             sourceMode={sourceSelection.mode}
             debugCalibrationOverlay={debugCalibrationOverlay}
             showBodyPose={showBodyPose}
+            triangulationEnabled={triangulationEnabled}
+            ikEnabled={ikEnabled}
             fusedFrameRef={fusedFrameRef}
+            sandboxSnapshotGetterRef={sandboxSnapshotGetterRef}
+            sharedBridge={sharedRoomProps?.sharedBridge}
             isMirrored={isMirrored}
             videoAspect={videoAspect}
             smoothingEnabled={smoothingEnabled}
@@ -835,8 +952,24 @@ function TrackingWorkspace({
           </div>
         </section>
 
-        {/* Right: Multi-Camera Streams, Calibration & Fusion, Diagnostics HUD & Packet Inspector */}
+        {/* Right: Shared 3D Room, Multi-Camera Streams, Calibration & Fusion, Diagnostics HUD & Packet Inspector */}
         <aside className="flex flex-col gap-4">
+          {sharedRoomProps && (
+            <SharedRoomPanel
+              canConnectSharedRoom={sharedRoomProps.canConnectSharedRoom}
+              roomState={sharedRoomProps.roomState}
+              inSharedRoom={sharedRoomProps.inSharedRoom}
+              isHost={sharedRoomProps.isHost}
+              myAccountId={sharedRoomProps.myAccountId}
+              busy={sharedRoomProps.busy}
+              error={sharedRoomProps.error}
+              onClearError={sharedRoomProps.onClearError}
+              onCreateRoom={sharedRoomProps.onCreateRoom}
+              onJoinRoom={sharedRoomProps.onJoinRoom}
+              onLeaveRoom={sharedRoomProps.onLeaveRoom}
+            />
+          )}
+
           <CameraStreamsPanel
             streams={streams}
             activeSourceCameraId={activeSourceCameraId}
@@ -854,6 +987,22 @@ function TrackingWorkspace({
             onChangeReferenceCamera={handleChangeReferenceCamera}
             calibrations={calibrations}
             contributingCameras={fusedSummary.contributingCameras}
+            meanTriangulationErrorMeters={
+              fusedSummary.meanTriangulationErrorMeters
+            }
+            triangulationEnabled={triangulationEnabled}
+            onToggleTriangulation={() =>
+              setTriangulationEnabled((prev) => !prev)
+            }
+            ikEnabled={ikEnabled}
+            onToggleIK={() => setIkEnabled((prev) => !prev)}
+            localVideoRef={videoRef}
+            localCameraRunning={isRunning}
+            onLocalMarkerCorners={(corners) => {
+              localMarkerCornersRef.current = corners;
+            }}
+            onTriggerGroupMarkerScan={onTriggerGroupMarkerScan}
+            onSaveArucoCalibration={handleSaveArucoCalibration}
             sourceSelection={sourceSelection}
             onSelectSource={onSelectSource}
             debugOverlay={debugCalibrationOverlay}
@@ -878,7 +1027,7 @@ function TrackingWorkspace({
                 onClick={() => setResetSignal((n) => n + 1)}
                 className="rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-zinc-500 hover:text-zinc-100"
               >
-                RESET CUBE
+                RESET SCENE
               </button>
             </div>
 
@@ -967,6 +1116,17 @@ function TrackingWorkspace({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() =>
+                      setInspectorTab((t) =>
+                        t === 'FRAME' ? 'SANDBOX' : 'FRAME'
+                      )
+                    }
+                    className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300 hover:bg-cyan-500/20"
+                  >
+                    {inspectorTab === 'SANDBOX' ? 'SANDBOX SNAP' : 'HAND FRAME'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setInspectorPaused((p) => !p)}
                     className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
                       inspectorPaused
@@ -1040,6 +1200,10 @@ export default function App(props: AppProps) {
   const [inviteCopied, setInviteCopied] = useState(false);
   const [roleBusy, setRoleBusy] = useState(false);
   const [roleNotice, setRoleNotice] = useState<string | null>(null);
+  const [remoteMarkerPoseEvent, setRemoteMarkerPoseEvent] =
+    useState<RemoteMarkerPoseEvent | null>(null);
+  const [detectorMarkerScanSignal, setDetectorMarkerScanSignal] =
+    useState<DetectorMarkerScanSignal | null>(null);
 
   const socketConnRef = useRef<GroupSocketConnection | null>(null);
 
@@ -1052,6 +1216,12 @@ export default function App(props: AppProps) {
       ? 'DISPLAY'
       : 'DETECTOR';
 
+  const sharedRoom = useSharedRoom(
+    socketConn?.rawSocket ?? null,
+    activeRole === 'DISPLAY' && !soloMode && Boolean(socketConnected),
+    currentAccountId
+  );
+
   const {
     streamEntriesRef,
     displayFrameStream,
@@ -1063,16 +1233,34 @@ export default function App(props: AppProps) {
     setStreamRateHz,
     transportCodec,
     setTransportCodec,
+    forceRelay,
+    setForceRelay,
+    retryP2P,
     detectorMetrics,
     displayRxTelemetry,
     ingestDetectorFrame,
     ingestLocalDisplayFrame,
     removeLocalDisplayStream,
+    triggerGroupMarkerScan,
+    sendDetectorMarkerPose,
   } = useTrackingStream({
     role: activeRole,
     socketConn,
     socketConnected,
     hasDisplayInGroup: soloMode || Boolean(groupState?.displayAccountId),
+    onRemoteMarkerPose: (pose) => {
+      setRemoteMarkerPoseEvent((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        pose,
+      }));
+    },
+    onStartMarkerScanRequest: (req) => {
+      setDetectorMarkerScanSignal((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        markerSizeMeters: req.markerSizeMeters,
+        durationMs: req.durationMs,
+      }));
+    },
   });
 
   const persistAuth = (session: AuthSession | null) => {
@@ -1445,8 +1633,24 @@ export default function App(props: AppProps) {
           sourceSelection={sourceSelection}
           onSelectSource={setSourceSelection}
           rxTelemetry={displayRxTelemetry}
+          remoteMarkerPoseEvent={remoteMarkerPoseEvent}
+          onTriggerGroupMarkerScan={triggerGroupMarkerScan}
           onLocalDisplayFrame={ingestLocalDisplayFrame}
           onRemoveLocalDisplayStream={removeLocalDisplayStream}
+          sharedRoomProps={{
+            canConnectSharedRoom: socketConnected && myRole === 'DISPLAY',
+            roomState: sharedRoom.roomState,
+            inSharedRoom: sharedRoom.inSharedRoom,
+            isHost: sharedRoom.isHost,
+            myAccountId: currentAccountId,
+            busy: sharedRoom.busy,
+            error: sharedRoom.error,
+            onClearError: sharedRoom.clearError,
+            onCreateRoom: sharedRoom.createRoom,
+            onJoinRoom: sharedRoom.joinRoom,
+            onLeaveRoom: sharedRoom.leaveRoom,
+            sharedBridge: sharedRoom.sharedBridge,
+          }}
         />
       ) : (
         <DetectorWorkspace
@@ -1456,7 +1660,12 @@ export default function App(props: AppProps) {
           onChangeStreamRateHz={setStreamRateHz}
           transportCodec={transportCodec}
           onChangeTransportCodec={setTransportCodec}
+          forceRelay={forceRelay}
+          onToggleForceRelay={setForceRelay}
+          onRetryP2P={retryP2P}
           txMetrics={detectorMetrics}
+          markerScanSignal={detectorMarkerScanSignal}
+          onSendMarkerPose={sendDetectorMarkerPose}
           onDetectorFrame={ingestDetectorFrame}
         />
       )}

@@ -11,10 +11,22 @@ import {
   HandLandmarkFilterBank,
   OneEuroFilter3D,
 } from '../utils/oneEuroFilter';
+import type { CameraIntrinsics } from './arucoDetector';
 import {
   composeEffectiveWorldMatrix,
   type CameraCalibration,
 } from './calibration';
+import {
+  applyHandIK,
+  createHandIKBoneState,
+  type HandIKBoneState,
+} from './handIK';
+import {
+  triangulateHand21,
+  triangulatePoint3D,
+  type CameraHandObservation2D,
+  type RayObservation2D,
+} from './triangulation';
 
 export interface FusedPoseLandmark3D {
   x: number;
@@ -35,6 +47,8 @@ export interface FusedHand {
   confidence: number;
   contributingCameras: string[];
   pinchDistance: number; // metric distance between fused #4 and #8
+  triangulated?: boolean;
+  triangulationErrorMeters?: number;
 }
 
 export interface FusedHandFrame {
@@ -42,12 +56,14 @@ export interface FusedHandFrame {
   hands: FusedHand[];
   pose3D?: FusedPose3D;
   activeCameraCount: number;
+  meanTriangulationErrorMeters?: number | null;
 }
 
 export interface DebugCameraPose {
   cameraId: string;
   label: string;
   isReference: boolean;
+  isAruco?: boolean;
   worldMatrix: THREE.Matrix4;
 }
 
@@ -81,6 +97,7 @@ interface CameraTransformCache {
 
 interface HandFusionSlotState {
   filterBank: HandLandmarkFilterBank;
+  ikBoneState: HandIKBoneState;
   prevCameraSignature: string;
   handoffOffsets: THREE.Vector3[];
   smoothedJoints: THREE.Vector3[];
@@ -116,12 +133,22 @@ interface PoseCandidateObservation {
   freshnessDecay: number;
   worldJoints: THREE.Vector3[];
   visibilities: Float32Array;
+  isAruco?: boolean;
+  extrinsic?: THREE.Matrix4;
+  intrinsics?: CameraIntrinsics;
+  rawLandmarks2D?: ReadonlyArray<{
+    x: number;
+    y: number;
+    z: number;
+    visibility: number;
+  }>;
 }
 
 function createHandFusionSlot(handedness: Handedness): HandFusionSlotState {
   const slotKey: HandSlotKey = handedness === 'Left' ? 'Left' : 'Right';
   return {
     filterBank: new HandLandmarkFilterBank(),
+    ikBoneState: createHandIKBoneState(),
     prevCameraSignature: '',
     handoffOffsets: Array.from({ length: 21 }, () => new THREE.Vector3()),
     smoothedJoints: Array.from({ length: 21 }, () => new THREE.Vector3()),
@@ -166,6 +193,10 @@ interface CandidateObservation {
   weight: number;
   worldPalm: THREE.Vector3;
   worldJoints: THREE.Vector3[];
+  isAruco: boolean;
+  extrinsic?: THREE.Matrix4;
+  intrinsics?: CameraIntrinsics;
+  rawLandmarks2D?: ReadonlyArray<{ x: number; y: number; z: number }>;
 }
 
 /**
@@ -185,6 +216,10 @@ export class MultiCameraFusionEngine {
   private readonly debugGhosts: DebugGhostHand[] = [];
 
   private readonly rawBlended = Array.from(
+    { length: 21 },
+    () => new THREE.Vector3()
+  );
+  private readonly triangulatedPts = Array.from(
     { length: 21 },
     () => new THREE.Vector3()
   );
@@ -209,7 +244,9 @@ export class MultiCameraFusionEngine {
     dtSec: number,
     videoAspect: number,
     smoothingEnabled: boolean,
-    collectDebug: boolean
+    collectDebug: boolean,
+    triangulationEnabled = true,
+    ikEnabled = true
   ): {
     fusedFrame: FusedHandFrame;
     worldHands: MappedHand3D[];
@@ -235,17 +272,20 @@ export class MultiCameraFusionEngine {
 
     // 1. Collect & transform fresh observations from all calibrated/reference cameras
     streams.forEach((entry, camId) => {
-      const isRef = referenceCameraId !== null && camId === referenceCameraId;
       const cal = calibrations.get(camId);
+      const isArucoCal = Boolean(cal && cal.method === 'ARUCO' && cal.intrinsics);
+      const isRef =
+        !isArucoCal && referenceCameraId !== null && camId === referenceCameraId;
 
-      // Only include Reference Camera or cameras calibrated to the active Reference Camera
-      const isCalibratedToRef =
+      // Include any ArUco-calibrated camera (shared Table Origin) OR Reference/Palm-calibrated cameras
+      const isCalibratedToWorld =
+        isArucoCal ||
         isRef ||
         Boolean(
           cal &&
             (!referenceCameraId || cal.referenceCameraId === referenceCameraId)
         );
-      if (!isCalibratedToRef) return;
+      if (!isCalibratedToWorld) return;
 
       let cache = this.cameraCaches.get(camId);
       if (!cache) {
@@ -264,6 +304,7 @@ export class MultiCameraFusionEngine {
           cameraId: camId,
           label: entry.label,
           isReference: isRef,
+          isAruco: isArucoCal,
           worldMatrix: cache.worldMatrix,
         });
       }
@@ -283,7 +324,7 @@ export class MultiCameraFusionEngine {
       const isMirrored =
         typeof packet.isMirrored === 'boolean' ? packet.isMirrored : true;
       const localHands =
-        packet.hands.length > 0
+        !isArucoCal && packet.hands.length > 0
           ? cache.mapper.mapPacket(packet, isMirrored, videoAspect, false)
           : [];
 
@@ -295,45 +336,79 @@ export class MultiCameraFusionEngine {
         packet.pose.landmarks.length >= 33 &&
         packet.pose.worldLandmarks.length >= 33
       ) {
-        this.mapPoseToCameraWorld(
-          packet.pose,
-          localHands,
-          isMirrored,
-          videoAspect,
-          cache.worldMatrix,
-          cache.transformedPoseJoints,
-          cache.poseVisibilities
-        );
+        if (isArucoCal && cal?.intrinsics) {
+          this.mapArucoPinholePoseToWorld(
+            packet.pose,
+            cal.intrinsics,
+            cache.worldMatrix,
+            cache.transformedPoseJoints,
+            cache.poseVisibilities
+          );
+        } else {
+          this.mapPoseToCameraWorld(
+            packet.pose,
+            localHands,
+            isMirrored,
+            videoAspect,
+            cache.worldMatrix,
+            cache.transformedPoseJoints,
+            cache.poseVisibilities
+          );
+        }
         poseCandidates.push({
           cameraId: camId,
           score: packet.pose.score,
           freshnessDecay,
           worldJoints: cache.transformedPoseJoints,
           visibilities: cache.poseVisibilities,
+          isAruco: isArucoCal,
+          extrinsic: cache.worldMatrix,
+          intrinsics: cal?.intrinsics,
+          rawLandmarks2D: packet.pose.landmarks,
         });
       }
 
-      for (let h = 0; h < localHands.length && h < 2; h++) {
-        const localHand = localHands[h];
+      const handLoopCount = Math.min(2, packet.hands.length);
+      for (let h = 0; h < handLoopCount; h++) {
         const rawHand = packet.hands[h];
-        if (!rawHand || rawHand.landmarks.length < 21) continue;
+        if (
+          !rawHand ||
+          rawHand.landmarks.length < 21 ||
+          rawHand.worldLandmarks.length < 21
+        ) {
+          continue;
+        }
 
         const borderPenalty = computeBorderPenalty(rawHand.landmarks);
         const weight =
-          localHand.score * localHand.score * freshnessDecay * borderPenalty;
+          rawHand.score * rawHand.score * freshnessDecay * borderPenalty;
         if (weight <= 1e-5) continue;
 
         const tHand = cache.transformedHands[h];
-        tHand.handedness = localHand.handedness;
-        tHand.score = localHand.score;
+        tHand.handedness = rawHand.handedness;
+        tHand.score = rawHand.score;
         tHand.weight = weight;
 
-        tHand.worldPalm.set(0, 0, 0);
-        for (let j = 0; j < 21; j++) {
-          tHand.worldJoints[j]
-            .copy(localHand.joints[j])
-            .applyMatrix4(cache.worldMatrix);
+        if (isArucoCal && cal?.intrinsics) {
+          this.mapArucoPinholeHandToWorld(
+            rawHand.landmarks,
+            rawHand.worldLandmarks,
+            cal.intrinsics,
+            cache.worldMatrix,
+            tHand.worldJoints
+          );
+        } else {
+          const localHand = localHands[h];
+          if (!localHand) continue;
+          tHand.handedness = localHand.handedness;
+          for (let j = 0; j < 21; j++) {
+            tHand.worldJoints[j]
+              .copy(localHand.joints[j])
+              .applyMatrix4(cache.worldMatrix);
+          }
         }
+
+        tHand.worldPalm.set(0, 0, 0);
         for (const pIdx of PALM_CENTER_INDICES) {
           tHand.worldPalm.add(tHand.worldJoints[pIdx]);
         }
@@ -346,6 +421,10 @@ export class MultiCameraFusionEngine {
           weight: tHand.weight,
           worldPalm: tHand.worldPalm,
           worldJoints: tHand.worldJoints,
+          isAruco: isArucoCal,
+          extrinsic: cache.worldMatrix,
+          intrinsics: cal?.intrinsics,
+          rawLandmarks2D: rawHand.landmarks,
         };
 
         if (tHand.handedness === 'Left') {
@@ -390,6 +469,8 @@ export class MultiCameraFusionEngine {
 
     const fusedHands: FusedHand[] = [];
     const nowSec = nowMs * 0.001;
+    let triErrSum = 0;
+    let triHandCount = 0;
 
     for (const handedness of ['Left', 'Right'] as const) {
       const candidates =
@@ -400,10 +481,19 @@ export class MultiCameraFusionEngine {
         nowMs,
         nowSec,
         dtSec,
-        smoothingEnabled
+        smoothingEnabled,
+        triangulationEnabled,
+        ikEnabled
       );
       if (fused) {
         fusedHands.push(fused);
+        if (
+          fused.triangulated &&
+          typeof fused.triangulationErrorMeters === 'number'
+        ) {
+          triErrSum += fused.triangulationErrorMeters;
+          triHandCount += 1;
+        }
       }
     }
 
@@ -411,7 +501,8 @@ export class MultiCameraFusionEngine {
       poseCandidates,
       nowMs,
       nowSec,
-      smoothingEnabled
+      smoothingEnabled,
+      triangulationEnabled
     );
 
     return {
@@ -420,6 +511,8 @@ export class MultiCameraFusionEngine {
         hands: fusedHands,
         pose3D: fusedPose,
         activeCameraCount,
+        meanTriangulationErrorMeters:
+          triHandCount > 0 ? triErrSum / triHandCount : null,
       },
       worldHands: this.mappedOutput,
       debugPoses: this.debugPoses,
@@ -477,6 +570,7 @@ export class MultiCameraFusionEngine {
     for (const h of ['Left', 'Right'] as const) {
       const slot = this.slots[h];
       slot.filterBank.reset();
+      slot.ikBoneState.initialized = false;
       slot.prevCameraSignature = '';
       slot.lastValidSeenMs = -Infinity;
       for (let i = 0; i < 21; i++) {
@@ -487,6 +581,113 @@ export class MultiCameraFusionEngine {
       this.poseFilters[i].reset();
     }
     this.lastPoseSeenMs = -Infinity;
+  }
+
+  /**
+   * Monocular pinhole Camera-Space -> Table World-Space hand mapping for ArUco-calibrated cameras.
+   * Ensures 1-camera occlusion fallback shares the exact same metric coordinate frame as 2+ camera ray triangulation.
+   */
+  private mapArucoPinholeHandToWorld(
+    landmarks2D: ReadonlyArray<{ x: number; y: number; z: number }>,
+    worldLandmarks: ReadonlyArray<{ x: number; y: number; z: number }>,
+    intrinsics: CameraIntrinsics,
+    camToWorld: THREE.Matrix4,
+    outWorldJoints: THREE.Vector3[]
+  ): void {
+    let uPalm = 0;
+    let vPalm = 0;
+    let wxPalm = 0;
+    let wyPalm = 0;
+    let wzPalm = 0;
+
+    for (const idx of PALM_CENTER_INDICES) {
+      uPalm += landmarks2D[idx].x;
+      vPalm += landmarks2D[idx].y;
+      wxPalm += worldLandmarks[idx].x;
+      wyPalm += worldLandmarks[idx].y;
+      wzPalm += worldLandmarks[idx].z;
+    }
+    const invCount = 1 / PALM_CENTER_INDICES.length;
+    uPalm *= invCount;
+    vPalm *= invCount;
+    wxPalm *= invCount;
+    wyPalm *= invCount;
+    wzPalm *= invCount;
+
+    const duPx = (landmarks2D[9].x - landmarks2D[0].x) * intrinsics.width;
+    const dvPx = (landmarks2D[9].y - landmarks2D[0].y) * intrinsics.height;
+    const pxLen = Math.max(8, Math.hypot(duPx, dvPx));
+
+    const wDx = worldLandmarks[9].x - worldLandmarks[0].x;
+    const wDy = worldLandmarks[9].y - worldLandmarks[0].y;
+    const wDz = worldLandmarks[9].z - worldLandmarks[0].z;
+    const metric3D = clampVal(Math.hypot(wDx, wDy, wDz), 0.055, 0.125);
+    const metricXY = Math.max(metric3D * 0.45, Math.hypot(wDx, wDy));
+
+    const zCam = clampVal((intrinsics.fx * metricXY) / pxLen, 0.18, 2.6);
+    const xCamPalm =
+      ((uPalm * intrinsics.width - intrinsics.cx) / intrinsics.fx) * zCam;
+    const yCamPalm =
+      ((vPalm * intrinsics.height - intrinsics.cy) / intrinsics.fy) * zCam;
+
+    for (let j = 0; j < 21; j++) {
+      const w = worldLandmarks[j];
+      outWorldJoints[j]
+        .set(
+          xCamPalm + (w.x - wxPalm),
+          yCamPalm + (w.y - wyPalm),
+          zCam + (w.z - wzPalm)
+        )
+        .applyMatrix4(camToWorld);
+    }
+  }
+
+  private mapArucoPinholePoseToWorld(
+    pose: TrackedPose,
+    intrinsics: CameraIntrinsics,
+    camToWorld: THREE.Matrix4,
+    outJoints: THREE.Vector3[],
+    outVisibilities: Float32Array
+  ): void {
+    const lm11 = pose.landmarks[11];
+    const lm12 = pose.landmarks[12];
+    const w11 = pose.worldLandmarks[11];
+    const w12 = pose.worldLandmarks[12];
+
+    const uMid = (lm11.x + lm12.x) * 0.5;
+    const vMid = (lm11.y + lm12.y) * 0.5;
+    const wxMid = (w11.x + w12.x) * 0.5;
+    const wyMid = (w11.y + w12.y) * 0.5;
+    const wzMid = (w11.z + w12.z) * 0.5;
+
+    const pxSpan = Math.max(
+      14,
+      Math.hypot(
+        (lm12.x - lm11.x) * intrinsics.width,
+        (lm12.y - lm11.y) * intrinsics.height
+      )
+    );
+    const metricXY = Math.max(
+      0.14,
+      Math.hypot(w12.x - w11.x, w12.y - w11.y)
+    );
+    const zCam = clampVal((intrinsics.fx * metricXY) / pxSpan, 0.3, 4.0);
+    const xCam =
+      ((uMid * intrinsics.width - intrinsics.cx) / intrinsics.fx) * zCam;
+    const yCam =
+      ((vMid * intrinsics.height - intrinsics.cy) / intrinsics.fy) * zCam;
+
+    for (let i = 0; i < 33; i++) {
+      const w = pose.worldLandmarks[i];
+      outJoints[i]
+        .set(
+          xCam + (w.x - wxMid),
+          yCam + (w.y - wyMid),
+          zCam + (w.z - wzMid)
+        )
+        .applyMatrix4(camToWorld);
+      outVisibilities[i] = pose.landmarks[i]?.visibility ?? 0;
+    }
   }
 
   private mapPoseToCameraWorld(
@@ -590,7 +791,8 @@ export class MultiCameraFusionEngine {
     candidates: readonly PoseCandidateObservation[],
     nowMs: number,
     nowSec: number,
-    smoothingEnabled: boolean
+    smoothingEnabled: boolean,
+    triangulationEnabled = false
   ): FusedPose3D | undefined {
     if (candidates.length === 0) {
       if (nowMs - this.lastPoseSeenMs > 300) {
@@ -620,31 +822,74 @@ export class MultiCameraFusionEngine {
       confWeight += cw;
     }
 
-    for (let i = 0; i < 33; i++) {
-      let wx = 0;
-      let wy = 0;
-      let wz = 0;
-      let wSum = 0;
-      let maxVis = 0;
+    const arucoPoseObs = triangulationEnabled
+      ? candidates.filter(
+          (c) =>
+            Boolean(c.isAruco && c.extrinsic && c.intrinsics && c.rawLandmarks2D)
+        )
+      : [];
+    const triPt = new THREE.Vector3();
 
-      for (let c = 0; c < candidates.length; c++) {
-        const obs = candidates[c];
-        const vis = obs.visibilities[i];
-        if (vis > maxVis) maxVis = vis;
-        const w =
-          Math.max(0.02, obs.score * vis) *
-          Math.max(0.02, obs.score * vis) *
-          obs.freshnessDecay;
-        const pt = obs.worldJoints[i];
-        wx += pt.x * w;
-        wy += pt.y * w;
-        wz += pt.z * w;
-        wSum += w;
+    for (let i = 0; i < 33; i++) {
+      let bx = 0;
+      let by = 0;
+      let bz = 0;
+      let maxVis = 0;
+      let solvedByTri = false;
+
+      if (arucoPoseObs.length >= 2) {
+        const rays: RayObservation2D[] = [];
+        for (let c = 0; c < arucoPoseObs.length; c++) {
+          const obs = arucoPoseObs[c];
+          const vis = obs.visibilities[i];
+          if (vis > maxVis) maxVis = vis;
+          if (vis >= 0.35 && obs.rawLandmarks2D && obs.extrinsic && obs.intrinsics) {
+            rays.push({
+              cameraId: obs.cameraId,
+              uNorm: obs.rawLandmarks2D[i].x,
+              vNorm: obs.rawLandmarks2D[i].y,
+              weight: obs.score * vis * obs.freshnessDecay,
+              extrinsic: obs.extrinsic,
+              intrinsics: obs.intrinsics,
+            });
+          }
+        }
+        if (rays.length >= 2) {
+          const tri = triangulatePoint3D(rays, triPt);
+          if (tri) {
+            bx = tri.point.x;
+            by = tri.point.y;
+            bz = tri.point.z;
+            solvedByTri = true;
+          }
+        }
       }
 
-      const bx = wSum > 1e-6 ? wx / wSum : candidates[0].worldJoints[i].x;
-      const by = wSum > 1e-6 ? wy / wSum : candidates[0].worldJoints[i].y;
-      const bz = wSum > 1e-6 ? wz / wSum : candidates[0].worldJoints[i].z;
+      if (!solvedByTri) {
+        let wx = 0;
+        let wy = 0;
+        let wz = 0;
+        let wSum = 0;
+
+        for (let c = 0; c < candidates.length; c++) {
+          const obs = candidates[c];
+          const vis = obs.visibilities[i];
+          if (vis > maxVis) maxVis = vis;
+          const w =
+            Math.max(0.02, obs.score * vis) *
+            Math.max(0.02, obs.score * vis) *
+            obs.freshnessDecay;
+          const pt = obs.worldJoints[i];
+          wx += pt.x * w;
+          wy += pt.y * w;
+          wz += pt.z * w;
+          wSum += w;
+        }
+
+        bx = wSum > 1e-6 ? wx / wSum : candidates[0].worldJoints[i].x;
+        by = wSum > 1e-6 ? wy / wSum : candidates[0].worldJoints[i].y;
+        bz = wSum > 1e-6 ? wz / wSum : candidates[0].worldJoints[i].z;
+      }
 
       if (smoothingEnabled) {
         this.poseFilters[i].filterInto(
@@ -691,7 +936,9 @@ export class MultiCameraFusionEngine {
     nowMs: number,
     nowSec: number,
     dtSec: number,
-    smoothingEnabled: boolean
+    smoothingEnabled: boolean,
+    triangulationEnabled: boolean,
+    ikEnabled: boolean
   ): FusedHand | null {
     const slot = this.slots[handedness];
     const leader = this.findHighestWeight(candidates);
@@ -706,12 +953,15 @@ export class MultiCameraFusionEngine {
           handedness,
           slot,
           slot.lastConfidence,
-          []
+          [],
+          false,
+          undefined
         );
       }
 
       if (missingMs > 250) {
         slot.filterBank.reset();
+        slot.ikBoneState.initialized = false;
         slot.prevCameraSignature = '';
         for (let i = 0; i < 21; i++) {
           slot.handoffOffsets[i].set(0, 0, 0);
@@ -723,7 +973,8 @@ export class MultiCameraFusionEngine {
     // Outlier Guard: exclude any camera deviating > 0.30 units from highest-weight consensus
     let totalWeight = 0;
     let weightedScoreSum = 0;
-    const contributors: string[] = [];
+    const inliers: CandidateObservation[] = [];
+    let contributors: string[] = [];
 
     for (let j = 0; j < 21; j++) {
       this.rawBlended[j].set(0, 0, 0);
@@ -741,6 +992,7 @@ export class MultiCameraFusionEngine {
 
       totalWeight += obs.weight;
       weightedScoreSum += obs.score * obs.weight;
+      inliers.push(obs);
       contributors.push(obs.cameraId);
 
       for (let j = 0; j < 21; j++) {
@@ -755,8 +1007,56 @@ export class MultiCameraFusionEngine {
       this.rawBlended[j].multiplyScalar(invWeight);
     }
 
+    // Phase 8: True 2D-to-3D Multi-Camera Ray Triangulation when >= 2 ArUco-calibrated cameras see this hand
+    let triangulated = false;
+    let triangulationErrorMeters: number | undefined = undefined;
+
+    if (triangulationEnabled) {
+      const arucoViews: CameraHandObservation2D[] = [];
+      for (let i = 0; i < inliers.length; i++) {
+        const obs = inliers[i];
+        if (
+          obs.isAruco &&
+          obs.extrinsic &&
+          obs.intrinsics &&
+          obs.rawLandmarks2D &&
+          obs.rawLandmarks2D.length >= 21
+        ) {
+          arucoViews.push({
+            cameraId: obs.cameraId,
+            landmarks2D: obs.rawLandmarks2D,
+            weight: obs.weight,
+            extrinsic: obs.extrinsic,
+            intrinsics: obs.intrinsics,
+          });
+        }
+      }
+
+      if (arucoViews.length >= 2) {
+        const triRes = triangulateHand21(arucoViews, this.triangulatedPts);
+        if (triRes) {
+          for (let j = 0; j < 21; j++) {
+            this.rawBlended[j].copy(triRes.points[j]);
+          }
+          triangulated = true;
+          triangulationErrorMeters = triRes.meanErrorMeters;
+          contributors = triRes.contributingCameras;
+        }
+      }
+    }
+
+    // Phase 8: Anatomical Finger Joint Constraints & Bone-Length Stabilization (IK)
+    if (ikEnabled) {
+      applyHandIK(
+        this.rawBlended,
+        handedness,
+        slot.ikBoneState,
+        this.rawBlended
+      );
+    }
+
     contributors.sort();
-    const signature = contributors.join('|');
+    const signature = `${triangulated ? 'TRI' : '3D'}:${contributors.join('|')}`;
     const wasRecentlyTracked = nowMs - slot.lastValidSeenMs <= 220;
     const cameraSetChanged =
       wasRecentlyTracked &&
@@ -784,7 +1084,7 @@ export class MultiCameraFusionEngine {
       }
 
       if (cameraSetChanged) {
-        // Capture continuity delta so changing contributing camera set produces zero snap
+        // Capture continuity delta so changing contributing camera set or 2-cam TRI <-> 1-cam fallback produces zero snap
         slot.handoffOffsets[j].subVectors(
           slot.smoothedJoints[j],
           this.filteredJoint
@@ -811,7 +1111,9 @@ export class MultiCameraFusionEngine {
       handedness,
       slot,
       blendedConfidence,
-      contributors
+      contributors,
+      triangulated,
+      triangulationErrorMeters
     );
   }
 
@@ -862,7 +1164,9 @@ export class MultiCameraFusionEngine {
     handedness: Handedness,
     slot: HandFusionSlotState,
     confidence: number,
-    contributingCameras: string[]
+    contributingCameras: string[],
+    triangulated: boolean,
+    triangulationErrorMeters?: number
   ): FusedHand {
     return {
       handedness,
@@ -874,6 +1178,8 @@ export class MultiCameraFusionEngine {
       confidence,
       contributingCameras,
       pinchDistance: slot.mappedWorldHand.metricPinchDistance,
+      triangulated,
+      triangulationErrorMeters,
     };
   }
 }
