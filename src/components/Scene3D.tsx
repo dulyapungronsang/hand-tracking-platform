@@ -30,6 +30,18 @@ import type {
   NeuromotorSettings,
   NeuromotorTelemetry,
 } from '../types/neuromotor';
+import {
+  DEFAULT_HARDWARE_SETTINGS,
+  type HardwareBridgeSettings,
+  type HardwareBridgeSnapshot,
+  type TelemetryHistorySample,
+} from '../types/hardware';
+import {
+  downloadTextFile,
+  exportRobotSpecJSON,
+  exportRobotURDF,
+} from '../robot/urdfExporter';
+import BiomechanicsTelemetryPanel from './BiomechanicsTelemetryPanel';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -277,6 +289,33 @@ export default function Scene3D({
       gazeMode: 'USER_GAZE',
       safetyCutActive: false,
     });
+  // Phase 20 HIL Bridge settings & throttled snapshot
+  const [hardwareSettings, setHardwareSettings] =
+    useState<HardwareBridgeSettings>(DEFAULT_HARDWARE_SETTINGS);
+  const hardwareSettingsRef = useRef<HardwareBridgeSettings>(hardwareSettings);
+  hardwareSettingsRef.current = hardwareSettings;
+  const [hardwareSnapshot, setHardwareSnapshot] =
+    useState<HardwareBridgeSnapshot>({
+      state: 'DISCONNECTED',
+      transport: 'VIRTUAL_HIL',
+      txHz: 0,
+      rxHz: 0,
+      rttMs: 0,
+      packetsDropped: 0,
+      estopLatched: false,
+      estopReason: null,
+      simVsRealRmsDeg: 0,
+      simVsRealTensionRmsN: 0,
+      busVoltageV: 24.0,
+      electricalPowerW: 0,
+      lastFeedback: null,
+    });
+  const [hardwareHistory, setHardwareHistory] = useState<
+    TelemetryHistorySample[]
+  >([]);
+  const [hardwareConnectError, setHardwareConnectError] = useState<
+    string | null
+  >(null);
   const [bsPanelOpen, setBsPanelOpen] = useState<boolean>(false);
   const [topBlendshapes, setTopBlendshapes] = useState<
     Array<{ name: string; value: number }>
@@ -984,7 +1023,8 @@ export default function Scene3D({
           muscleSettingsRef.current,
           tactileSettingsRef.current,
           baseX,
-          neuromotorSettingsRef.current
+          neuromotorSettingsRef.current,
+          hardwareSettingsRef.current
         );
         robotModel.setXRayChassis(muscleSettingsRef.current.xrayChassis);
         robotModel.syncFromController(
@@ -993,7 +1033,8 @@ export default function Scene3D({
           robotSettingsRef.current.showTargetGhost,
           baseX,
           0.62,
-          0.0
+          0.0,
+          hardwareSettingsRef.current.hilOverlayEnabled
         );
         muscleModel.sync(
           robotController.tendonRouter,
@@ -1061,6 +1102,8 @@ export default function Scene3D({
               neuromotorSettingsRef.current.gazeMode
             )
           );
+          setHardwareSnapshot(robotController.getHardwareSnapshot());
+          setHardwareHistory([...robotController.hardwareBridge.history]);
         }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
@@ -1098,6 +1141,7 @@ export default function Scene3D({
       robotModel.dispose();
       muscleModel.dispose();
       tactileVisuals.dispose();
+      void robotController.hardwareBridge.disconnect();
       robotControllerRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
@@ -1208,6 +1252,90 @@ export default function Scene3D({
 
       {/* Right-Bottom Stacked Panels: Robot Twin (when active) + Benchmark + FACE 52 BS */}
       <div className="pointer-events-none absolute bottom-3 right-3 z-10 flex flex-col-reverse items-end gap-2">
+        {robotViewMode !== 'SANDBOX' && (
+          <BiomechanicsTelemetryPanel
+            settings={hardwareSettings}
+            onUpdateSettings={setHardwareSettings}
+            snapshot={hardwareSnapshot}
+            history={hardwareHistory}
+            webSerialSupported={
+              typeof navigator !== 'undefined' && 'serial' in navigator
+            }
+            connectError={hardwareConnectError}
+            onConnect={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              setHardwareConnectError(null);
+              void ctrl.hardwareBridge
+                .connect(hardwareSettingsRef.current)
+                .then((err) => {
+                  if (err) setHardwareConnectError(err);
+                  setHardwareSnapshot(ctrl.getHardwareSnapshot());
+                });
+            }}
+            onDisconnect={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              void ctrl.hardwareBridge.disconnect().then(() => {
+                setHardwareSnapshot(ctrl.getHardwareSnapshot());
+              });
+            }}
+            onArm={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              ctrl.hardwareBridge.arm(ctrl.q);
+              setHardwareSnapshot(ctrl.getHardwareSnapshot());
+            }}
+            onDisarm={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              ctrl.hardwareBridge.disarm();
+              setHardwareSnapshot(ctrl.getHardwareSnapshot());
+            }}
+            onEStop={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              ctrl.hardwareBridge.triggerEStop('USER_ESTOP');
+              setHardwareSnapshot(ctrl.getHardwareSnapshot());
+            }}
+            onClearEStop={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              ctrl.hardwareBridge.clearEStop();
+              setHardwareSnapshot(ctrl.getHardwareSnapshot());
+            }}
+            onInjectFault={() => {
+              robotControllerRef.current?.hardwareBridge.injectVirtualFault();
+            }}
+            onExportUrdf={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              downloadTextFile(
+                'dulya_humanoid_upper_body.urdf',
+                exportRobotURDF(ctrl.kinematics),
+                'application/xml;charset=utf-8'
+              );
+            }}
+            onExportSpecJson={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              downloadTextFile(
+                'dulya_humanoid_spec.json',
+                exportRobotSpecJSON(ctrl.actuatorMapper.channels),
+                'application/json;charset=utf-8'
+              );
+            }}
+            onExportCsv={() => {
+              const ctrl = robotControllerRef.current;
+              if (!ctrl) return;
+              downloadTextFile(
+                'dulya_biomechanics_telemetry.csv',
+                ctrl.hardwareBridge.exportTelemetryCsv(),
+                'text/csv;charset=utf-8'
+              );
+            }}
+          />
+        )}
         {robotViewMode !== 'SANDBOX' && (
           <RobotControlPanel
             settings={robotSettings}

@@ -15,13 +15,16 @@ const COLOR_HIGH = new THREE.Color(0xf43f5e); // Crimson > 80% or limit
 export class RobotModelManager {
   public readonly rootGroup: THREE.Group;
   private readonly ghostGroup: THREE.Group;
+  private readonly realGhostGroup: THREE.Group;
   private readonly linkGroups: Record<string, THREE.Group> = {};
   private readonly ghostGroups: Record<string, THREE.Group> = {};
+  private readonly realGhostGroups: Record<string, THREE.Group> = {};
   private readonly torqueRingMats: THREE.MeshStandardMaterial[] = [];
   private readonly shellMaterials: THREE.MeshStandardMaterial[] = [];
   private leftEyeReticle: THREE.Mesh | null = null;
   private rightEyeReticle: THREE.Mesh | null = null;
   private readonly ghostKinematics = new RobotKinematicsTree();
+  private readonly realGhostKinematics = new RobotKinematicsTree();
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -35,6 +38,10 @@ export class RobotModelManager {
     this.ghostGroup = new THREE.Group();
     this.ghostGroup.visible = false;
     scene.add(this.ghostGroup);
+
+    this.realGhostGroup = new THREE.Group();
+    this.realGhostGroup.visible = false;
+    scene.add(this.realGhostGroup);
 
     const chassisMat = new THREE.MeshStandardMaterial({
       color: 0x1e2430,
@@ -60,8 +67,15 @@ export class RobotModelManager {
       opacity: 0.22,
       depthWrite: false,
     });
+    const realGhostMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
     this.shellMaterials.push(chassisMat, alloyMat);
-    this.disposables.push(chassisMat, alloyMat, visorMat, ghostMat);
+    this.disposables.push(chassisMat, alloyMat, visorMat, ghostMat, realGhostMat);
 
     // Industrial pedestal anchored under pelvis
     const pedGeo = new THREE.CylinderGeometry(0.18, 0.24, 0.62, 24);
@@ -85,6 +99,11 @@ export class RobotModelManager {
     gPelvis.matrixAutoUpdate = false;
     this.ghostGroup.add(gPelvis);
     this.ghostGroups.pelvis_link = gPelvis;
+
+    const rPelvis = new THREE.Group();
+    rPelvis.matrixAutoUpdate = false;
+    this.realGhostGroup.add(rPelvis);
+    this.realGhostGroups.pelvis_link = rPelvis;
 
     // Reusable geometries for machined joints & limb links
     const ringGeo = new THREE.TorusGeometry(0.032, 0.0055, 8, 20);
@@ -217,6 +236,31 @@ export class RobotModelManager {
       }
       this.ghostGroup.add(gg);
       this.ghostGroups[spec.linkName] = gg;
+
+      // Matching translucent amber Real Hardware Ghost overlay (Phase 20)
+      const rg = new THREE.Group();
+      rg.matrixAutoUpdate = false;
+      if (spec.linkName === 'chest_link') {
+        const rTorso = new THREE.Mesh(chestGeo, realGhostMat);
+        rTorso.position.set(0, 0.2, 0);
+        rg.add(rTorso);
+      } else if (spec.linkName === 'head_link') {
+        const rHead = new THREE.Mesh(headGeo, realGhostMat);
+        rHead.position.set(0, 0.1, 0);
+        rg.add(rHead);
+      } else if (spec.linkName.endsWith('_upper_arm_link')) {
+        const rArm = new THREE.Mesh(cylGeo, realGhostMat);
+        rArm.scale.set(1.04, spec.linkLengthM, 1.04);
+        rArm.position.set(0, -spec.linkLengthM * 0.5, 0);
+        rg.add(rArm);
+      } else if (spec.linkName.endsWith('_elbow_link')) {
+        const rFore = new THREE.Mesh(cylGeo, realGhostMat);
+        rFore.scale.set(0.86, 0.25, 0.86);
+        rFore.position.set(0, -0.125, 0);
+        rg.add(rFore);
+      }
+      this.realGhostGroup.add(rg);
+      this.realGhostGroups[spec.linkName] = rg;
     }
   }
 
@@ -226,10 +270,16 @@ export class RobotModelManager {
     showTargetGhost: boolean,
     baseX: number,
     baseY: number,
-    baseZ: number
+    baseZ: number,
+    showRealHardwareGhost = false
   ): void {
     this.rootGroup.visible = visible;
     this.ghostGroup.visible = visible && showTargetGhost;
+    this.realGhostGroup.visible =
+      visible &&
+      showRealHardwareGhost &&
+      controller.hardwareBridge.state !== 'DISCONNECTED' &&
+      controller.hardwareBridge.lastFeedback !== null;
     if (!visible) return;
 
     controller.kinematics.setBasePosition(baseX, baseY, baseZ);
@@ -278,6 +328,19 @@ export class RobotModelManager {
         group.matrixWorldNeedsUpdate = true;
       }
     }
+
+    if (this.realGhostGroup.visible) {
+      this.realGhostKinematics.setBasePosition(baseX, baseY, baseZ);
+      this.realGhostKinematics.updateFK(controller.hardwareBridge.ghostQ);
+      const rmats = this.realGhostKinematics.linkWorldMatrices;
+      for (const [linkName, group] of Object.entries(this.realGhostGroups)) {
+        const rm = rmats[linkName];
+        if (!rm) continue;
+        rm.decompose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        group.matrix.copy(rm);
+        group.matrixWorldNeedsUpdate = true;
+      }
+    }
   }
 
   public setXRayChassis(enabled: boolean): void {
@@ -297,5 +360,6 @@ export class RobotModelManager {
     this.disposables.length = 0;
     this.rootGroup.removeFromParent();
     this.ghostGroup.removeFromParent();
+    this.realGhostGroup.removeFromParent();
   }
 }

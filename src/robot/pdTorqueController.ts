@@ -18,6 +18,12 @@ import type {
   NeuromotorSnapshot,
   NeuromotorTelemetry,
 } from '../types/neuromotor';
+import type {
+  HardwareBridgeSettings,
+  HardwareBridgeSnapshot,
+} from '../types/hardware';
+import { ActuatorMapper } from './actuatorMapper';
+import { HardwareBridge } from './hardwareBridge';
 import { CoContractionController } from './coContraction';
 import { GazeNeckCouplingController } from './gazeNeckCoupling';
 import { MuscleFatigueModel } from './muscleFatigue';
@@ -62,6 +68,8 @@ export class PdTorqueController {
   public readonly fatigueModel = new MuscleFatigueModel();
   public readonly reflexController = new ReflexController();
   public readonly gazeNeck = new GazeNeckCouplingController();
+  public readonly actuatorMapper: ActuatorMapper;
+  public readonly hardwareBridge: HardwareBridge;
   private readonly desiredCoreTorques = new Float32Array(
     CORE_TENDON_JOINT_IDS.length
   );
@@ -125,6 +133,8 @@ export class PdTorqueController {
       };
     }
 
+    this.actuatorMapper = new ActuatorMapper(this.fingerTendons);
+    this.hardwareBridge = new HardwareBridge(this.actuatorMapper);
     this.resetToStandby();
   }
 
@@ -150,7 +160,8 @@ export class PdTorqueController {
     muscleSettings?: MuscleControlSettings,
     tactileSettings?: TactileControlSettings,
     robotBaseX = 0,
-    neuromotorSettings?: NeuromotorSettings
+    neuromotorSettings?: NeuromotorSettings,
+    hardwareSettings?: HardwareBridgeSettings
   ): RobotTwinTelemetry {
     extractUpperBodyTargets(frame, this.qTarget, this.lastSeenRef, nowMs);
 
@@ -438,6 +449,21 @@ export class PdTorqueController {
       anyLimitHit: anyLim,
     };
 
+    if (hardwareSettings) {
+      this.hardwareBridge.step(
+        nowMs,
+        clampedDt,
+        this.tendonRouter,
+        this.muscleSolver,
+        this.fingerTendons,
+        this.q,
+        this.lastTelemetry.peakTorqueNm,
+        this.lastTelemetry.totalPowerWatts,
+        this.reflexController.isSafetyCutActive(),
+        hardwareSettings
+      );
+    }
+
     return this.lastTelemetry;
   }
 
@@ -497,6 +523,10 @@ export class PdTorqueController {
       timestamp: nowMs,
       ...this.getNeuromotorTelemetry(gazeMode),
     };
+  }
+
+  public getHardwareSnapshot(): HardwareBridgeSnapshot {
+    return this.hardwareBridge.getSnapshot();
   }
 
   /**
