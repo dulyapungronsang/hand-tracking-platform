@@ -7,6 +7,8 @@ export interface WorkstationLayoutState {
   bottomDockOpen: boolean;
   bottomDockTab: BottomDockTab;
   pipVisible: boolean;
+  wristMenuEnabled: boolean;
+  wristMenuHand: 'Left' | 'Right';
 }
 
 export const WORKSTATION_LAYOUT_KEY = 'workstation:layout:v1';
@@ -17,6 +19,8 @@ export const DEFAULT_WORKSTATION_LAYOUT: WorkstationLayoutState = {
   bottomDockOpen: false,
   bottomDockTab: 'BIOMECHANICS',
   pipVisible: true,
+  wristMenuEnabled: true,
+  wristMenuHand: 'Left',
 };
 
 export function loadWorkstationLayout(): WorkstationLayoutState {
@@ -48,6 +52,14 @@ export function loadWorkstationLayout(): WorkstationLayoutState {
         typeof p.pipVisible === 'boolean'
           ? p.pipVisible
           : DEFAULT_WORKSTATION_LAYOUT.pipVisible,
+      wristMenuEnabled:
+        typeof p.wristMenuEnabled === 'boolean'
+          ? p.wristMenuEnabled
+          : DEFAULT_WORKSTATION_LAYOUT.wristMenuEnabled,
+      wristMenuHand:
+        p.wristMenuHand === 'Right' || p.wristMenuHand === 'Left'
+          ? p.wristMenuHand
+          : DEFAULT_WORKSTATION_LAYOUT.wristMenuHand,
     };
   } catch {
     return { ...DEFAULT_WORKSTATION_LAYOUT };

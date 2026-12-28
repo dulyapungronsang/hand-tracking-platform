@@ -47,12 +47,15 @@ import BiomechanicsTelemetryPanel, {
 import WorkstationShell from './WorkstationShell';
 import {
   PRESET_BY_ID,
+  WORKSTATION_PRESETS,
   evaluatePresetDiff,
   type PresetId,
   type WorkstationPresetConfig,
 } from '../config/workstationPresets';
 import PresetSelector from './PresetSelector';
 import SetupWizardModal from './SetupWizardModal';
+import { WristMenu3D } from '../scene/wristMenu3D';
+import type { CommandPaletteItem } from './CommandPalette';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -227,6 +230,9 @@ export default function Scene3D({
   const [faceMode, setFaceMode] = useState<FaceMode>('BOTH');
   const [showRealProps, setShowRealProps] = useState<boolean>(true);
   const [propColliders, setPropColliders] = useState<boolean>(false);
+  const [wristMenuEnabled, setWristMenuEnabled] = useState<boolean>(true);
+  const wristMenuEnabledRef = useRef(wristMenuEnabled);
+  wristMenuEnabledRef.current = wristMenuEnabled;
   const showRealPropsRef = useRef(showRealProps);
   showRealPropsRef.current = showRealProps;
   const propCollidersRef = useRef(propColliders);
@@ -518,6 +524,7 @@ export default function Scene3D({
     );
     const robotController = new PdTorqueController();
     robotControllerRef.current = robotController;
+    const wristMenu = new WristMenu3D(scene);
     const robotModel = new RobotModelManager(scene);
     const muscleModel = new MuscleModelManager(scene);
     const tactileVisuals = new TactileVisualsManager(
@@ -980,7 +987,7 @@ export default function Scene3D({
         triggerToggleGravity();
       }
 
-      // C. 3D Air Drawing (volumetric TubeGeometry strokes + glowing fingertip #8 cursor)
+      // C. 3D Air Drawing (suppressed while poking the 3D Wrist Menu!)
       airDrawing.update(
         latestMappedHands,
         {
@@ -988,7 +995,7 @@ export default function Scene3D({
           Right: gestureEval.rightGesture,
         },
         activeInteractionMode,
-        anyHandGrabbing,
+        anyHandGrabbing || wristMenu.isInteracting,
         nowMs
       );
 
@@ -1120,6 +1127,95 @@ export default function Scene3D({
           robotController.kinematics.linkWorldMatrices
         );
       }
+      // Phase 24: Zero-GC 3D Spatial Wrist Menu
+      const wristFrame: FusedHandFrame | null =
+        fusedFrameRef?.current ??
+        (latestMappedHands.length > 0
+          ? {
+              timestamp: nowMs,
+              activeCameraCount: 1,
+              hands: latestMappedHands.map((mh) => ({
+                handedness: mh.handedness,
+                confidence: mh.score,
+                contributingCameras: ['local'],
+                pinchDistance: mh.metricPinchDistance,
+                landmarks3D: mh.joints.map((p) => ({
+                  x: p.x,
+                  y: p.y,
+                  z: p.z,
+                })),
+              })),
+            }
+          : null);
+      wristMenu.update(
+        dtSec,
+        camera,
+        wristFrame,
+        robotController.kinematics.linkWorldMatrices,
+        {
+          enabled: wristMenuEnabledRef.current,
+          anchorHand: 'Left',
+          viewMode: robotViewModeRef.current,
+          isAnchorHandGrabbing: grabState !== 'IDLE',
+          recordingActive: benchmarkSuiteRef.current.isRecording(),
+          zeroGActive: !sandboxObjects.isGravityEnabled(),
+          xrayActive: muscleSettingsRef.current.xrayChassis,
+          hardwareConnected:
+            robotController.hardwareBridge.state !== 'DISCONNECTED',
+          hardwareArmed:
+            robotController.hardwareBridge.state === 'ARMED' ||
+            robotController.hardwareBridge.state === 'SOFT_START',
+        },
+        (actionId) => {
+          if (actionId === 'MODE') {
+            setRobotViewMode((m) =>
+              m === 'SANDBOX'
+                ? 'ROBOT_TWIN'
+                : m === 'ROBOT_TWIN'
+                  ? 'SIDE_BY_SIDE'
+                  : 'SANDBOX'
+            );
+          } else if (actionId === 'RESET') {
+            if (robotViewModeRef.current === 'SANDBOX') {
+              actionsRef.current?.resetScene();
+            } else {
+              robotController.resetTableObjects(
+                robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0
+              );
+            }
+          } else if (actionId === 'TPOSE') {
+            boneCalibratorRef?.current.startCapture(performance.now());
+          } else if (actionId === 'RECORD') {
+            if (benchmarkSuiteRef.current.isRecording()) {
+              benchmarkSuiteRef.current.stopRecording(nowMs);
+            } else {
+              benchmarkSuiteRef.current.startRecording(
+                calibrationsRef?.current ?? new Map(),
+                nowMs
+              );
+            }
+          } else if (actionId === 'TOGGLE_ZX') {
+            if (robotViewModeRef.current === 'SANDBOX') {
+              actionsRef.current?.toggleZeroG();
+            } else {
+              setMuscleSettings((s) => ({
+                ...s,
+                xrayChassis: !s.xrayChassis,
+              }));
+            }
+          } else if (actionId === 'SAFE_STOP') {
+            const hs = robotController.hardwareBridge.state;
+            if (hs === 'ARMED' || hs === 'SOFT_START') {
+              robotController.hardwareBridge.triggerEStop('WRIST_MENU_ESTOP');
+            } else if (hs === 'CONNECTED_DISARMED') {
+              robotController.hardwareBridge.disarm();
+            } else {
+              actionsRef.current?.undoStroke();
+            }
+          }
+        }
+      );
+
       controls.update();
       renderer.render(scene, camera);
 
@@ -1190,6 +1286,7 @@ export default function Scene3D({
       robotModel.dispose();
       muscleModel.dispose();
       tactileVisuals.dispose();
+      wristMenu.dispose();
       void robotController.hardwareBridge.disconnect();
       robotControllerRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
@@ -1494,9 +1591,180 @@ export default function Scene3D({
       hardwareSnapshot.state === 'ARMED' ||
       hardwareSnapshot.state === 'SOFT_START';
 
+    const commands: CommandPaletteItem[] = [
+      ...WORKSTATION_PRESETS.map((p) => ({
+        id: `preset:${p.id}`,
+        group: 'PRESETS' as const,
+        label: `Apply Preset: ${p.label}`,
+        stateBadge: activePresetId === p.id ? 'ACTIVE' : undefined,
+        onExecute: () => workstationConfig.onSelectPreset?.(p.id),
+      })),
+      {
+        id: 'ws:sandbox',
+        group: 'WORKSPACES',
+        label: 'Switch to SANDBOX',
+        shortcut: '1',
+        stateBadge: robotViewMode === 'SANDBOX' ? 'ON' : undefined,
+        onExecute: () => setRobotViewMode('SANDBOX'),
+      },
+      {
+        id: 'ws:robot',
+        group: 'WORKSPACES',
+        label: 'Switch to ROBOT TWIN',
+        shortcut: '2',
+        stateBadge: robotViewMode === 'ROBOT_TWIN' ? 'ON' : undefined,
+        onExecute: () => setRobotViewMode('ROBOT_TWIN'),
+      },
+      {
+        id: 'ws:split',
+        group: 'WORKSPACES',
+        label: 'Switch to SIDE-BY-SIDE',
+        shortcut: '3',
+        stateBadge: robotViewMode === 'SIDE_BY_SIDE' ? 'ON' : undefined,
+        onExecute: () => setRobotViewMode('SIDE_BY_SIDE'),
+      },
+      {
+        id: 'cal:wizard',
+        group: 'CALIBRATION & SETUP',
+        label: 'Open 60s Setup Wizard',
+        onExecute: () => workstationConfig.onOpenWizard?.(),
+      },
+      {
+        id: 'cal:tpose',
+        group: 'CALIBRATION & SETUP',
+        label: 'Start T-Pose Calibration (3s + 2s)',
+        onExecute: () => workstationConfig.onStartTPoseCapture?.(),
+      },
+      {
+        id: 'cal:charuco',
+        group: 'CALIBRATION & SETUP',
+        label: 'Run 4s ChArUco Multi-Cam BA',
+        onExecute: () => workstationConfig.onTriggerCharucoBaScan?.(),
+      },
+      {
+        id: 'cal:aruco',
+        group: 'CALIBRATION & SETUP',
+        label: 'Quick Table ArUco Scan (2s)',
+        onExecute: () => workstationConfig.onTriggerArUcoScan?.(),
+      },
+      {
+        id: 'rob:estop',
+        group: 'ROBOT & SAFETY',
+        label: 'Trigger Hard E-STOP',
+        shortcut: 'ESC',
+        danger: true,
+        stateBadge: hardwareSnapshot.estopLatched ? 'LATCHED' : undefined,
+        onExecute: hardwarePanelProps.onEStop,
+      },
+      {
+        id: 'rob:arm',
+        group: 'ROBOT & SAFETY',
+        label: hardwareArmed ? 'DISARM Hardware HIL' : 'ARM Hardware HIL (1.5s)',
+        stateBadge: hardwareSnapshot.state,
+        onExecute: handleArmToggle,
+      },
+      {
+        id: 'rob:drive',
+        group: 'ROBOT & SAFETY',
+        label: 'Toggle Tendon vs Ideal PD',
+        stateBadge: muscleSettings.driveMode === 'TENDON_MUSCLE' ? 'TENDON' : 'PD',
+        onExecute: () =>
+          setMuscleSettings((s) => ({
+            ...s,
+            driveMode:
+              s.driveMode === 'TENDON_MUSCLE' ? 'IDEAL_PD' : 'TENDON_MUSCLE',
+          })),
+      },
+      {
+        id: 'rob:xray',
+        group: 'ROBOT & SAFETY',
+        label: 'Toggle X-Ray Chassis',
+        shortcut: 'X',
+        stateBadge: muscleSettings.xrayChassis ? 'ON' : 'OFF',
+        onExecute: () =>
+          setMuscleSettings((s) => ({ ...s, xrayChassis: !s.xrayChassis })),
+      },
+      {
+        id: 'rob:thermal',
+        group: 'ROBOT & SAFETY',
+        label: 'Toggle Thermal Muscle View',
+        stateBadge: neuromotorSettings.thermalViewEnabled ? 'ON' : 'OFF',
+        onExecute: () =>
+          setNeuromotorSettings((s) => ({
+            ...s,
+            thermalViewEnabled: !s.thermalViewEnabled,
+          })),
+      },
+      {
+        id: 'rob:cool',
+        group: 'ROBOT & SAFETY',
+        label: 'Cool / Rest All Muscles',
+        onExecute: () =>
+          robotControllerRef.current?.fatigueModel.coolAndRestAll(),
+      },
+      {
+        id: 'rob:reset-table',
+        group: 'ROBOT & SAFETY',
+        label: 'Reset Table Objects',
+        shortcut: 'R',
+        onExecute: () =>
+          robotControllerRef.current?.resetTableObjects(
+            robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0
+          ),
+      },
+      {
+        id: 'sbx:zerog',
+        group: 'SANDBOX & TOOLS',
+        label: 'Toggle Zero-G Gravity',
+        stateBadge: sandboxTelemetry.gravityEnabled ? 'OFF' : 'ON',
+        onExecute: () => actionsRef.current?.toggleZeroG(),
+      },
+      {
+        id: 'sbx:draw',
+        group: 'SANDBOX & TOOLS',
+        label: 'Toggle Air Draw Mode',
+        stateBadge: interactionMode === 'DRAW' ? 'ON' : 'OFF',
+        onExecute: () =>
+          setInteractionMode((m) => (m === 'DRAW' ? 'HYBRID' : 'DRAW')),
+      },
+      {
+        id: 'sbx:wrist',
+        group: 'SANDBOX & TOOLS',
+        label: 'Toggle 3D Spatial Wrist Menu',
+        stateBadge: wristMenuEnabled ? 'ON' : 'OFF',
+        onExecute: () => setWristMenuEnabled((p) => !p),
+      },
+      {
+        id: 'sbx:urdf',
+        group: 'SANDBOX & TOOLS',
+        label: 'Export Robot .URDF',
+        onExecute: hardwarePanelProps.onExportUrdf,
+      },
+    ];
+
     return (
       <>
       <WorkstationShell
+        commands={commands}
+        onToggleGhost={() =>
+          setRobotSettings((s) => ({ ...s, showTargetGhost: !s.showTargetGhost }))
+        }
+        onToggleXRayOrZeroG={() => {
+          if (robotViewModeRef.current === 'SANDBOX') {
+            actionsRef.current?.toggleZeroG();
+          } else {
+            setMuscleSettings((s) => ({ ...s, xrayChassis: !s.xrayChassis }));
+          }
+        }}
+        onResetScene={() => {
+          if (robotViewModeRef.current === 'SANDBOX') {
+            actionsRef.current?.resetScene();
+          } else {
+            robotControllerRef.current?.resetTableObjects(
+              robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0
+            );
+          }
+        }}
         groupCode={workstationConfig.groupCode}
         isSoloMode={workstationConfig.isSoloMode}
         cameraCount={workstationConfig.cameraCount}

@@ -9,6 +9,11 @@ import {
   type WorkstationLayoutState,
 } from '../types/workstation';
 import QrPairPopover from './QrPairPopover';
+import CommandPalette, {
+  HotkeyCheatsheetModal,
+  type CommandPaletteItem,
+} from './CommandPalette';
+import { useWorkstationHotkeys } from '../hooks/useWorkstationHotkeys';
 
 export interface WorkstationShellProps {
   /** Top Command Bar (Zone A) */
@@ -48,6 +53,13 @@ export interface WorkstationShellProps {
   presetSlot?: ReactNode;
   wizardButtonSlot?: ReactNode;
   viewportBanner?: ReactNode;
+
+  /** Phase 24 Command Palette & Unified Hotkeys */
+  commands?: CommandPaletteItem[];
+  onToggleGhost?: () => void;
+  onToggleXRayOrZeroG?: () => void;
+  onResetScene?: () => void;
+  onToggleReplay?: () => void;
 }
 
 const RAIL_TABS: ReadonlyArray<{
@@ -129,11 +141,22 @@ export default function WorkstationShell({
   presetSlot,
   wizardButtonSlot,
   viewportBanner,
+  commands = [],
+  onToggleGhost,
+  onToggleXRayOrZeroG,
+  onResetScene,
+  onToggleReplay,
 }: WorkstationShellProps) {
   const [layout, setLayout] = useState<WorkstationLayoutState>(() =>
     loadWorkstationLayout()
   );
   const [copiedCode, setCopiedCode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const [savedPanels, setSavedPanels] = useState<{
+    inspectorOpen: boolean;
+    bottomDockOpen: boolean;
+  } | null>(null);
 
   useEffect(() => {
     saveWorkstationLayout(layout);
@@ -159,6 +182,41 @@ export default function WorkstationShell({
     viewMode !== 'SANDBOX' || hardwareState !== 'DISCONNECTED';
   const isArmed = hardwareState === 'ARMED' || hardwareState === 'SOFT_START';
   const isConnected = hardwareState !== 'DISCONNECTED';
+
+  useWorkstationHotkeys({
+    hardwareArmed: isArmed,
+    paletteOpen,
+    onTriggerEStop: onEStop,
+    onCloseTopModal: () => {
+      if (paletteOpen) setPaletteOpen(false);
+      else if (cheatsheetOpen) setCheatsheetOpen(false);
+    },
+    onTogglePalette: () => setPaletteOpen((p) => !p),
+    onToggleCheatsheet: () => setCheatsheetOpen((p) => !p),
+    onSetViewMode: onChangeViewMode,
+    onToggleCleanViewport: () => {
+      setLayout((prev) => {
+        if (prev.inspectorOpen || prev.bottomDockOpen) {
+          setSavedPanels({
+            inspectorOpen: prev.inspectorOpen,
+            bottomDockOpen: prev.bottomDockOpen,
+          });
+          return { ...prev, inspectorOpen: false, bottomDockOpen: false };
+        }
+        const restore = savedPanels ?? {
+          inspectorOpen: true,
+          bottomDockOpen: false,
+        };
+        return { ...prev, ...restore };
+      });
+    },
+    onToggleBottomDock: () =>
+      setLayout((prev) => ({ ...prev, bottomDockOpen: !prev.bottomDockOpen })),
+    onToggleGhost: () => onToggleGhost?.(),
+    onToggleXRayOrZeroG: () => onToggleXRayOrZeroG?.(),
+    onResetScene: () => onResetScene?.(),
+    onToggleReplay,
+  });
 
   const handleRailClick = (tab: InspectorTab) => {
     setLayout((prev) => {
@@ -297,10 +355,26 @@ export default function WorkstationShell({
           ))}
         </div>
 
-        {/* Right: Presets + Setup Wizard + Local Cam + Telemetry Dock + Safety Cluster */}
+        {/* Right: Presets + Setup Wizard + Cmd+K + ? + Local Cam + Dock + Safety */}
         <div className="flex shrink-0 items-center gap-1.5">
           {presetSlot}
           {wizardButtonSlot}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="hud-btn h-7 gap-1 px-2 text-[9px]"
+            title="Open Command Palette (Ctrl+K / ⌘K)"
+          >
+            <span>⌘K</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCheatsheetOpen(true)}
+            className="hud-btn h-7 w-7 px-0 text-[10px]"
+            title="Keyboard Shortcuts (?)"
+          >
+            ?
+          </button>
           <button
             type="button"
             onClick={onToggleLocalCam}
@@ -584,6 +658,16 @@ export default function WorkstationShell({
           </nav>
         </aside>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        items={commands}
+      />
+      <HotkeyCheatsheetModal
+        open={cheatsheetOpen}
+        onClose={() => setCheatsheetOpen(false)}
+      />
     </div>
   );
 }
