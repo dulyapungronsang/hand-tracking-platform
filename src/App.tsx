@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import CalibrationPanel from './components/CalibrationPanel';
 import CameraStreamsPanel from './components/CameraStreamsPanel';
+import ErrorBoundary from './components/ErrorBoundary';
 import DetectorWorkspace, {
   type DetectorMarkerScanSignal,
 } from './components/DetectorWorkspace';
@@ -1049,6 +1050,27 @@ function TrackingWorkspace({
             </div>
           )}
 
+          {/* Easy 1-Click Start Camera CTA when no camera is active */}
+          {!isRunning && !isStarting && streams.length === 0 && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
+              <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-6 py-5 text-center font-mono shadow-2xl backdrop-blur">
+                <div className="text-sm font-semibold text-zinc-100">
+                  DulyaIndustry 3D Tracking
+                </div>
+                <div className="max-w-xs text-[11px] text-zinc-400">
+                  กดปุ่มด้านล่างเพื่อเปิดกล้องและเริ่มใช้งานทันที ไม่ต้องสมัครหรือต่อเซิร์ฟเวอร์
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleLocalDetector}
+                  className="rounded-md border border-emerald-400/70 bg-emerald-500/20 px-5 py-2.5 text-xs font-bold tracking-wide text-emerald-200 shadow-lg transition hover:bg-emerald-500/35"
+                >
+                  ▶ เปิดกล้องเริ่มใช้งาน (START CAMERA)
+                </button>
+              </div>
+            </div>
+          )}
+
           {hud.modelError && (
             <div className="absolute right-3 top-3 z-20 max-w-sm rounded border border-rose-500/40 bg-zinc-950/90 px-3 py-2 font-mono text-xs text-rose-300">
               MODEL_LOAD_ERROR: {hud.modelError}
@@ -1383,8 +1405,13 @@ export default function App(props: AppProps) {
     Boolean(loadStoredAuth() && window.sessionStorage.getItem(GROUP_CODE_STORAGE_KEY))
   );
   const [soloMode, setSoloMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('solo') === '1';
+    if (typeof window === 'undefined') return true;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('solo') === '0' || params.get('group')) return false;
+    const hasSavedGroup = Boolean(
+      loadStoredAuth() && window.sessionStorage.getItem(GROUP_CODE_STORAGE_KEY)
+    );
+    return !hasSavedGroup;
   });
   const [socketConnected, setSocketConnected] = useState(false);
   const [socketConn, setSocketConn] = useState<GroupSocketConnection | null>(
@@ -1550,10 +1577,12 @@ export default function App(props: AppProps) {
       },
       onAuthOrMembershipError: (reason) => {
         setSocketConnected(false);
-        persistGroupCode(null);
-        setGroupState(null);
         if (reason === 'UNAUTHORIZED') {
+          persistGroupCode(null);
+          setGroupState(null);
           persistAuth(null);
+        } else {
+          setRoleNotice('การเชื่อมต่อกลุ่มหลุดชั่วคราว กำลังพยายามเชื่อมต่อใหม่...');
         }
       },
     });
@@ -1660,6 +1689,7 @@ export default function App(props: AppProps) {
 
   if (soloMode) {
     return (
+      <ErrorBoundary>
       <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
         {insecureBanner}
         <div className="border-b border-zinc-800 bg-zinc-950 px-4 py-2">
@@ -1667,10 +1697,7 @@ export default function App(props: AppProps) {
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="flex items-center gap-1.5 text-emerald-300 font-semibold">
                 <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
-                <span>SOLO 3D WORKSPACE (ON-DEVICE · ZERO SERVER)</span>
-              </span>
-              <span className="text-[11px] text-zinc-400">
-                Click &ldquo;LOCAL DETECTOR: OFF&rdquo; below to start your camera
+                <span>DulyaIndustry · SOLO MODE (ไม่ต้องต่อเซิร์ฟเวอร์)</span>
               </span>
             </div>
 
@@ -1682,7 +1709,7 @@ export default function App(props: AppProps) {
               }}
               className="rounded border border-cyan-500/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/25"
             >
-              MULTI-DEVICE GROUP LOBBY →
+              เชื่อมต่อหลายเครื่อง / มือถือ →
             </button>
           </div>
         </div>
@@ -1702,6 +1729,7 @@ export default function App(props: AppProps) {
           onRemoveLocalDisplayStream={removeLocalDisplayStream}
         />
       </div>
+      </ErrorBoundary>
     );
   }
 

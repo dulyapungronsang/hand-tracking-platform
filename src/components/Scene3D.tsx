@@ -232,6 +232,19 @@ export default function Scene3D({
     renderer.toneMappingExposure = 1.08;
     container.appendChild(renderer.domElement);
 
+    const handleContextLost = (ev: Event) => {
+      ev.preventDefault();
+      console.warn('[Scene3D] WebGL context lost — awaiting restore.');
+    };
+    const handleContextRestored = () => {
+      console.info('[Scene3D] WebGL context restored.');
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      renderer.setSize(w, h);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored, false);
+
     // 2. OrbitControls
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -848,6 +861,8 @@ export default function Scene3D({
       poseModel.dispose();
       faceModel.dispose();
       trackedPropsModel.dispose();
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       sandboxObjects.dispose();
       physicsWorld.dispose();
       renderer.dispose();
