@@ -1,5 +1,6 @@
 export type InspectorTab = 'CAMERAS' | 'SANDBOX' | 'ROBOT' | 'HARDWARE';
 export type BottomDockTab = 'BENCHMARK' | 'BIOMECHANICS';
+export type ZenBackdropMode = 'STUDIO_MATTE' | 'CHROMA_GREEN' | 'PURE_BLACK';
 
 export interface WorkstationLayoutState {
   inspectorOpen: boolean;
@@ -9,6 +10,9 @@ export interface WorkstationLayoutState {
   pipVisible: boolean;
   wristMenuEnabled: boolean;
   wristMenuHand: 'Left' | 'Right';
+  zenMode: boolean;
+  zenBackdrop: ZenBackdropMode;
+  zenHideGrid: boolean;
 }
 
 export const WORKSTATION_LAYOUT_KEY = 'workstation:layout:v1';
@@ -21,6 +25,9 @@ export const DEFAULT_WORKSTATION_LAYOUT: WorkstationLayoutState = {
   pipVisible: true,
   wristMenuEnabled: true,
   wristMenuHand: 'Left',
+  zenMode: false,
+  zenBackdrop: 'STUDIO_MATTE',
+  zenHideGrid: false,
 };
 
 export function loadWorkstationLayout(): WorkstationLayoutState {
@@ -60,6 +67,20 @@ export function loadWorkstationLayout(): WorkstationLayoutState {
         p.wristMenuHand === 'Right' || p.wristMenuHand === 'Left'
           ? p.wristMenuHand
           : DEFAULT_WORKSTATION_LAYOUT.wristMenuHand,
+      zenMode:
+        typeof p.zenMode === 'boolean'
+          ? p.zenMode
+          : DEFAULT_WORKSTATION_LAYOUT.zenMode,
+      zenBackdrop:
+        p.zenBackdrop === 'CHROMA_GREEN' ||
+        p.zenBackdrop === 'PURE_BLACK' ||
+        p.zenBackdrop === 'STUDIO_MATTE'
+          ? p.zenBackdrop
+          : DEFAULT_WORKSTATION_LAYOUT.zenBackdrop,
+      zenHideGrid:
+        typeof p.zenHideGrid === 'boolean'
+          ? p.zenHideGrid
+          : DEFAULT_WORKSTATION_LAYOUT.zenHideGrid,
     };
   } catch {
     return { ...DEFAULT_WORKSTATION_LAYOUT };

@@ -1319,6 +1319,31 @@ function TrackingWorkspace({
           setPhase14Settings((prev) => ({ ...prev, boneProfile: def }));
           setBoneCaptureStatus(null);
         },
+        onEnableTemporalSync: () =>
+          setPhase13Settings((prev) => ({ ...prev, temporalSyncEnabled: true })),
+        onSwitchKalman3D: () =>
+          setPhase13Settings((prev) => ({ ...prev, filterMode: 'KALMAN_3D' })),
+        onBackupRestored: (backup) => {
+          setCalibrations(loadGroupCalibrations(groupCode));
+          setPhase14Settings((prev) => ({
+            ...prev,
+            boneProfile: loadBodyBoneProfile(),
+          }));
+          if (backup.payload.presetId) {
+            setActivePresetId(backup.payload.presetId);
+            setPresetApplySignal((prev) => ({
+              seq: (prev?.seq ?? 0) + 1,
+              presetId: backup.payload.presetId!,
+            }));
+          }
+        },
+        onBackupResetAll: () => {
+          setCalibrations(new Map());
+          const def = boneCalibratorRef.current.resetProfile();
+          setPhase14Settings((prev) => ({ ...prev, boneProfile: def }));
+          setActivePresetId('QUICK_DEMO');
+          setWizardDismissedState(false);
+        },
         sharedRoomInspector: sharedRoomProps ? (
           <SharedRoomPanel
             embedded

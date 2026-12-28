@@ -7,8 +7,16 @@ import {
   type BottomDockTab,
   type InspectorTab,
   type WorkstationLayoutState,
+  type ZenBackdropMode,
 } from '../types/workstation';
 import QrPairPopover from './QrPairPopover';
+import HealthDoctorPopover from './HealthDoctorPopover';
+import WorkspaceBackupPopover from './WorkspaceBackupPopover';
+import type {
+  HealthFixActionId,
+  HealthReport,
+} from '../utils/systemHealthDoctor';
+import type { WorkspaceBackupV1 } from '../utils/workspaceBackup';
 import CommandPalette, {
   HotkeyCheatsheetModal,
   type CommandPaletteItem,
@@ -60,6 +68,13 @@ export interface WorkstationShellProps {
   onToggleXRayOrZeroG?: () => void;
   onResetScene?: () => void;
   onToggleReplay?: () => void;
+
+  /** Phase 25 Health Doctor, Workspace Backup & Zen Broadcast Mode */
+  healthReport?: HealthReport;
+  onExecuteHealthFix?: (actionId: HealthFixActionId) => void;
+  onBackupRestored?: (data: WorkspaceBackupV1) => void;
+  onBackupResetAll?: () => void;
+  onZenBackdropChange?: (mode: ZenBackdropMode, hideGrid: boolean) => void;
 }
 
 const RAIL_TABS: ReadonlyArray<{
@@ -146,6 +161,11 @@ export default function WorkstationShell({
   onToggleXRayOrZeroG,
   onResetScene,
   onToggleReplay,
+  healthReport,
+  onExecuteHealthFix,
+  onBackupRestored,
+  onBackupResetAll,
+  onZenBackdropChange,
 }: WorkstationShellProps) {
   const [layout, setLayout] = useState<WorkstationLayoutState>(() =>
     loadWorkstationLayout()
@@ -153,10 +173,17 @@ export default function WorkstationShell({
   const [copiedCode, setCopiedCode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
-  const [savedPanels, setSavedPanels] = useState<{
-    inspectorOpen: boolean;
-    bottomDockOpen: boolean;
-  } | null>(null);
+
+  useEffect(() => {
+    const effectiveHide =
+      layout.zenMode && layout.zenBackdrop === 'CHROMA_GREEN'
+        ? true
+        : layout.zenHideGrid;
+    onZenBackdropChange?.(
+      layout.zenMode ? layout.zenBackdrop : 'STUDIO_MATTE',
+      layout.zenMode ? effectiveHide : false
+    );
+  }, [layout.zenMode, layout.zenBackdrop, layout.zenHideGrid, onZenBackdropChange]);
 
   useEffect(() => {
     saveWorkstationLayout(layout);
@@ -195,20 +222,7 @@ export default function WorkstationShell({
     onToggleCheatsheet: () => setCheatsheetOpen((p) => !p),
     onSetViewMode: onChangeViewMode,
     onToggleCleanViewport: () => {
-      setLayout((prev) => {
-        if (prev.inspectorOpen || prev.bottomDockOpen) {
-          setSavedPanels({
-            inspectorOpen: prev.inspectorOpen,
-            bottomDockOpen: prev.bottomDockOpen,
-          });
-          return { ...prev, inspectorOpen: false, bottomDockOpen: false };
-        }
-        const restore = savedPanels ?? {
-          inspectorOpen: true,
-          bottomDockOpen: false,
-        };
-        return { ...prev, ...restore };
-      });
+      setLayout((prev) => ({ ...prev, zenMode: !prev.zenMode }));
     },
     onToggleBottomDock: () =>
       setLayout((prev) => ({ ...prev, bottomDockOpen: !prev.bottomDockOpen })),
@@ -252,7 +266,8 @@ export default function WorkstationShell({
     >
       {topBanner}
 
-      {/* Zone A — Top Command Bar (44px fixed) */}
+      {/* Zone A — Top Command Bar (44px fixed, hidden in Zen Mode) */}
+      {!layout.zenMode && (
       <header
         className="flex h-11 shrink-0 items-center justify-between gap-2 px-3"
         style={{
@@ -355,10 +370,32 @@ export default function WorkstationShell({
           ))}
         </div>
 
-        {/* Right: Presets + Setup Wizard + Cmd+K + ? + Local Cam + Dock + Safety */}
+        {/* Right: Health + Presets + Wizard + Backup + Cmd+K + ? + Zen + Cam + Dock + Safety */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {healthReport && onExecuteHealthFix && (
+            <HealthDoctorPopover
+              report={healthReport}
+              onExecuteFix={onExecuteHealthFix}
+            />
+          )}
           {presetSlot}
           {wizardButtonSlot}
+          {onBackupRestored && onBackupResetAll && (
+            <WorkspaceBackupPopover
+              onRestored={onBackupRestored}
+              onResetAll={onBackupResetAll}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              setLayout((prev) => ({ ...prev, zenMode: !prev.zenMode }))
+            }
+            className="hud-btn h-7 px-2 text-[9px]"
+            title="Zen / Broadcast Demo Mode (Tab)"
+          >
+            ZEN
+          </button>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -440,6 +477,7 @@ export default function WorkstationShell({
           )}
         </div>
       </header>
+      )}
 
       {/* Main Workspace Area: (Zone B + Zone D) | Zone C */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -450,21 +488,89 @@ export default function WorkstationShell({
             {viewport}
 
             {/* Non-blocking First-Run Banner at top of Zone B */}
-            {viewportBanner && (
+            {!layout.zenMode && viewportBanner && (
               <div className="pointer-events-auto absolute left-1/2 top-3 z-20 -translate-x-1/2">
                 {viewportBanner}
               </div>
             )}
 
             {/* Context-Aware Floating Mini-Toolbar (top-left) */}
-            {viewportToolbar && (
+            {!layout.zenMode && viewportToolbar && (
               <div className="pointer-events-auto absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5">
                 {viewportToolbar}
               </div>
             )}
 
+            {/* Zen / Broadcast Mode minimal top-right pill (keeps E-STOP visible if armed!) */}
+            {layout.zenMode && (
+              <div className="pointer-events-auto absolute right-3 top-3 z-40 flex items-center gap-1.5">
+                {isArmed && (
+                  <button
+                    type="button"
+                    onClick={onEStop}
+                    className="hud-estop"
+                    title="Emergency Stop (Escape)"
+                  >
+                    E-STOP [ESC]
+                  </button>
+                )}
+                <div className="hud-overlay flex items-center gap-1 px-1.5 py-1 opacity-35 transition-opacity duration-150 hover:opacity-100">
+                  {(
+                    [
+                      { id: 'STUDIO_MATTE', label: 'Matte' },
+                      { id: 'CHROMA_GREEN', label: 'OBS Green' },
+                      { id: 'PURE_BLACK', label: 'Black' },
+                    ] as const
+                  ).map((bm) => (
+                    <button
+                      key={bm.id}
+                      type="button"
+                      onClick={() =>
+                        setLayout((prev) => ({
+                          ...prev,
+                          zenBackdrop: bm.id,
+                        }))
+                      }
+                      className={`hud-btn py-0.5 text-[9px] ${
+                        layout.zenBackdrop === bm.id ? 'hud-btn-active' : ''
+                      }`}
+                    >
+                      {bm.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={layout.zenBackdrop === 'CHROMA_GREEN'}
+                    onClick={() =>
+                      setLayout((prev) => ({
+                        ...prev,
+                        zenHideGrid: !prev.zenHideGrid,
+                      }))
+                    }
+                    className={`hud-btn py-0.5 text-[9px] ${
+                      !layout.zenHideGrid &&
+                      layout.zenBackdrop !== 'CHROMA_GREEN'
+                        ? 'hud-btn-active'
+                        : ''
+                    }`}
+                  >
+                    Grid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLayout((prev) => ({ ...prev, zenMode: false }))
+                    }
+                    className="hud-btn py-0.5 text-[9px]"
+                  >
+                    Exit Zen [Tab]
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Collapsible Local Camera PiP Slot (bottom-left) */}
-            {pipSlot && (
+            {!layout.zenMode && pipSlot && (
               <div className="pointer-events-auto absolute bottom-3 left-3 z-10">
                 {layout.pipVisible ? (
                   <div className="relative">
@@ -495,7 +601,8 @@ export default function WorkstationShell({
             )}
           </main>
 
-          {/* Zone D — Collapsible Bottom Telemetry Dock (collapsed by default) */}
+          {/* Zone D — Collapsible Bottom Telemetry Dock (hidden in Zen Mode) */}
+          {!layout.zenMode && (
           <section
             className="flex shrink-0 flex-col overflow-hidden"
             style={{
@@ -573,9 +680,11 @@ export default function WorkstationShell({
               </div>
             )}
           </section>
+          )}
         </div>
 
-        {/* Zone C — Right Inspector Drawer (340px) + Vertical Icon Rail (40px) */}
+        {/* Zone C — Right Inspector Drawer (hidden in Zen Mode) */}
+        {!layout.zenMode && (
         <aside
           className="flex shrink-0 overflow-hidden"
           style={{
@@ -657,6 +766,7 @@ export default function WorkstationShell({
             })}
           </nav>
         </aside>
+        )}
       </div>
 
       <CommandPalette

@@ -257,3 +257,21 @@ export function setWizardDismissed(dismissed: boolean): void {
     // Storage unavailable
   }
 }
+
+/**
+ * Concise 1-line plain-language technical micro-hints (attached via native `title`).
+ */
+export const WORKSTATION_HINTS = {
+  kpKd: 'Stiffness (Kp) pulls toward target; damping (Kd) absorbs bounce & oscillation.',
+  lensUndistort: 'Removes fisheye/wide-angle lens bow before 2D-to-3D triangulation.',
+  temporalSync: 'Aligns multi-camera timestamps using NTP-lite clock offset interpolation.',
+  epipolarFilter: 'Rejects stray ghost landmarks that disagree with stereo camera geometry.',
+  kalman3D: 'Adaptive 3D Kalman filter smooths fast motion while gating depth spikes.',
+  wholeBodyIK: 'Enforces locked T-Pose bone lengths with analytical 2-bone arm/leg IK.',
+  footGrounding: 'Pins planted feet to calibrated floor Y to prevent skating.',
+  tendonVsPd: 'Switches between 32 Hill-type antagonistic muscles and ideal PD joint torques.',
+  adaptiveCompliance: 'Limits grip squeeze force automatically on soft or fragile objects.',
+  coContraction: 'Stiffens joints by co-activating opposing muscles without drifting position.',
+  thermalView: 'Colors muscles by simulated temperature (36.5–70°C) with overheat glow.',
+  protectiveReflex: 'Triggers rapid arm withdrawal on impact, overload, or critical heat.',
+} as const;

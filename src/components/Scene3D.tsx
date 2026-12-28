@@ -56,6 +56,13 @@ import PresetSelector from './PresetSelector';
 import SetupWizardModal from './SetupWizardModal';
 import { WristMenu3D } from '../scene/wristMenu3D';
 import type { CommandPaletteItem } from './CommandPalette';
+import {
+  evaluateSystemHealth,
+  type HealthFixActionId,
+  type HealthReport,
+} from '../utils/systemHealthDoctor';
+import type { ZenBackdropMode } from '../types/workstation';
+import type { WorkspaceBackupV1 } from '../utils/workspaceBackup';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -175,6 +182,13 @@ export interface WorkstationShellConfig {
   boneCaptureStatus?: import('../vision/boneCalibration').BoneCaptureStatus | null;
   onStartTPoseCapture?: () => void;
   onResetBoneProfile?: () => void;
+  onBackupRestored?: (data: WorkspaceBackupV1) => void;
+  onBackupResetAll?: () => void;
+  onRetryP2P?: () => void;
+  onEnableTemporalSync?: () => void;
+  onSwitchKalman3D?: () => void;
+  onOpenCalibrationStep?: () => void;
+  filterMode?: import('../types/stream').FilterMode;
 }
 
 interface ImperativeSandboxActions {
@@ -233,6 +247,35 @@ export default function Scene3D({
   const [wristMenuEnabled, setWristMenuEnabled] = useState<boolean>(true);
   const wristMenuEnabledRef = useRef(wristMenuEnabled);
   wristMenuEnabledRef.current = wristMenuEnabled;
+  const zenBackdropRef = useRef<ZenBackdropMode>('STUDIO_MATTE');
+  const zenHideGridRef = useRef<boolean>(false);
+  const handleZenBackdropChange = useCallback(
+    (mode: ZenBackdropMode, hideGrid: boolean) => {
+      zenBackdropRef.current = mode;
+      zenHideGridRef.current = hideGrid;
+    },
+    []
+  );
+  const [healthReport, setHealthReport] = useState<HealthReport>(() =>
+    evaluateSystemHealth({
+      cameraCount: 0,
+      hasRelayRemote: false,
+      maxRttMs: 0,
+      calibratedCount: 0,
+      epipolarErrorPx: 0,
+      jitterRmsMm: 0,
+      filterMode: 'KALMAN_3D',
+      displayFps: 60,
+      anyThrottled: false,
+      yoloSlowWasm: false,
+      viewMode: 'SANDBOX',
+      hilConnected: false,
+      estopLatched: false,
+      maxMuscleTempC: 36.5,
+      tPoseCalibrated: false,
+    })
+  );
+  const lastHealthEvalMsRef = useRef(0);
   const showRealPropsRef = useRef(showRealProps);
   showRealPropsRef.current = showRealProps;
   const propCollidersRef = useRef(propColliders);
@@ -430,8 +473,12 @@ export default function Scene3D({
 
     // 1. Scene, Camera, Renderer
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x09090b);
-    scene.fog = new THREE.FogExp2(0x09090b, 0.14);
+    const defaultBgColor = new THREE.Color(0x09090b);
+    const chromaBgColor = new THREE.Color(0x00b140);
+    const blackBgColor = new THREE.Color(0x000000);
+    const defaultFog = new THREE.FogExp2(0x09090b, 0.14);
+    scene.background = defaultBgColor;
+    scene.fog = defaultFog;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -1216,6 +1263,53 @@ export default function Scene3D({
         }
       );
 
+      // Phase 25: OBS Chroma-Key Cleanliness (disable fog & hide floor grid in CHROMA_GREEN)
+      const zb = zenBackdropRef.current;
+      if (zb === 'CHROMA_GREEN') {
+        if (scene.background !== chromaBgColor) scene.background = chromaBgColor;
+        if (scene.fog !== null) scene.fog = null;
+      } else if (zb === 'PURE_BLACK') {
+        if (scene.background !== blackBgColor) scene.background = blackBgColor;
+        if (scene.fog !== null) scene.fog = null;
+      } else {
+        if (scene.background !== defaultBgColor) scene.background = defaultBgColor;
+        if (scene.fog !== defaultFog) scene.fog = defaultFog;
+      }
+      physicsWorld.rootGroup.visible =
+        !zenHideGridRef.current && zb !== 'CHROMA_GREEN';
+
+      // Phase 25: 1 Hz System Health Doctor evaluation (zero per-frame React churn)
+      if (nowMs - lastHealthEvalMsRef.current >= 1000) {
+        lastHealthEvalMsRef.current = nowMs;
+        const stArr = Array.from(streamEntriesRef?.current?.values() ?? []);
+        const maxRtt = stArr.reduce(
+          (m, s) => (!s.isLocal && s.latencyMs > m ? s.latencyMs : m),
+          0
+        );
+        const hasRelay = stArr.some((s) => !s.isLocal && s.transport === 'RELAY');
+        const hw = robotController.getHardwareSnapshot();
+        setHealthReport(
+          evaluateSystemHealth({
+            cameraCount: stArr.length,
+            hasRelayRemote: hasRelay,
+            maxRttMs: maxRtt,
+            calibratedCount: calibrationsRef?.current?.size ?? 0,
+            epipolarErrorPx: 0,
+            jitterRmsMm: 0,
+            filterMode: 'KALMAN_3D',
+            displayFps: dtSec > 0 ? Math.min(60, Math.round(1 / dtSec)) : 60,
+            anyThrottled: false,
+            yoloSlowWasm: false,
+            viewMode: robotViewModeRef.current,
+            hilConnected: hw.state !== 'DISCONNECTED',
+            estopLatched: hw.estopLatched,
+            maxMuscleTempC: robotController.fatigueModel.maxTempC,
+            tPoseCalibrated:
+              (phase14SettingsRef.current?.boneProfile?.sampleCount ?? 0) > 0,
+          })
+        );
+      }
+
       controls.update();
       renderer.render(scene, camera);
 
@@ -1742,9 +1836,38 @@ export default function Scene3D({
       },
     ];
 
+    const handleHealthFix = (actionId: HealthFixActionId) => {
+      if (actionId === 'ENABLE_LOCAL_CAM') {
+        workstationConfig.onToggleLocalCam();
+      } else if (actionId === 'OPEN_CALIBRATION_STEP') {
+        workstationConfig.onOpenWizard?.();
+      } else if (actionId === 'APPLY_LOW_POWER') {
+        workstationConfig.onSelectPreset?.('LOW_POWER');
+      } else if (actionId === 'DISABLE_478_MESH') {
+        setFaceMode('HEAD');
+      } else if (actionId === 'COOL_ALL_MUSCLES') {
+        robotControllerRef.current?.fatigueModel.coolAndRestAll();
+      } else if (actionId === 'CLEAR_ESTOP') {
+        hardwarePanelProps.onClearEStop();
+      } else if (actionId === 'START_TPOSE') {
+        workstationConfig.onStartTPoseCapture?.();
+      } else if (actionId === 'RETRY_P2P') {
+        workstationConfig.onRetryP2P?.();
+      } else if (actionId === 'ENABLE_TEMPORAL_SYNC') {
+        workstationConfig.onEnableTemporalSync?.();
+      } else if (actionId === 'SWITCH_KALMAN_3D') {
+        workstationConfig.onSwitchKalman3D?.();
+      }
+    };
+
     return (
       <>
       <WorkstationShell
+        healthReport={healthReport}
+        onExecuteHealthFix={handleHealthFix}
+        onBackupRestored={workstationConfig.onBackupRestored}
+        onBackupResetAll={workstationConfig.onBackupResetAll}
+        onZenBackdropChange={handleZenBackdropChange}
         commands={commands}
         onToggleGhost={() =>
           setRobotSettings((s) => ({ ...s, showTargetGhost: !s.showTargetGhost }))
