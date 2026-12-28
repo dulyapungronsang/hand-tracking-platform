@@ -18,6 +18,7 @@ export class RobotModelManager {
   private readonly linkGroups: Record<string, THREE.Group> = {};
   private readonly ghostGroups: Record<string, THREE.Group> = {};
   private readonly torqueRingMats: THREE.MeshStandardMaterial[] = [];
+  private readonly shellMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly ghostKinematics = new RobotKinematicsTree();
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly tmpPos = new THREE.Vector3();
@@ -57,6 +58,7 @@ export class RobotModelManager {
       opacity: 0.22,
       depthWrite: false,
     });
+    this.shellMaterials.push(chassisMat, alloyMat);
     this.disposables.push(chassisMat, alloyMat, visorMat, ghostMat);
 
     // Industrial pedestal anchored under pelvis
@@ -259,6 +261,16 @@ export class RobotModelManager {
         group.matrix.copy(gm);
         group.matrixWorldNeedsUpdate = true;
       }
+    }
+  }
+
+  public setXRayChassis(enabled: boolean): void {
+    for (let i = 0; i < this.shellMaterials.length; i++) {
+      const m = this.shellMaterials[i];
+      m.transparent = enabled;
+      m.opacity = enabled ? 0.25 : 1.0;
+      m.depthWrite = !enabled;
+      m.needsUpdate = true;
     }
   }
 

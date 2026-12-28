@@ -7,6 +7,17 @@ import {
   type RobotTwinTelemetry,
 } from '../types/robot';
 import type { FusedHandFrame } from '../vision/multiCameraFusion';
+import type {
+  MuscleControlSettings,
+  MusculoskeletalSnapshot,
+  MusculoskeletalTelemetry,
+} from '../types/muscles';
+import { MuscleTensionSolver } from './muscleSolver';
+import {
+  CORE_TENDON_JOINT_IDS,
+  CORE_TENDON_JOINT_INDEX,
+  TendonRouter,
+} from './tendonRouting';
 import {
   extractUpperBodyTargets,
   RobotKinematicsTree,
@@ -25,6 +36,12 @@ const GRAVITY_Y = -9.81;
  */
 export class PdTorqueController {
   public readonly kinematics = new RobotKinematicsTree();
+  public readonly tendonRouter = new TendonRouter();
+  public readonly muscleSolver = new MuscleTensionSolver();
+  private readonly desiredCoreTorques = new Float32Array(
+    CORE_TENDON_JOINT_IDS.length
+  );
+  private restingLengthsInitialized = false;
   public readonly q = new Float32Array(UPPER_BODY_JOINTS.length);
   public readonly qDot = new Float32Array(UPPER_BODY_JOINTS.length);
   public readonly qTarget = new Float32Array(UPPER_BODY_JOINTS.length);
@@ -105,14 +122,22 @@ export class PdTorqueController {
     frame: FusedHandFrame | null,
     nowMs: number,
     frameDtSec: number,
-    settings: RobotControlSettings
+    settings: RobotControlSettings,
+    muscleSettings?: MuscleControlSettings
   ): RobotTwinTelemetry {
     extractUpperBodyTargets(frame, this.qTarget, this.lastSeenRef, nowMs);
 
     const clampedDt = Math.min(1 / 30, Math.max(0.001, frameDtSec));
     const subDt = Math.min(FIXED_SUBSTEP_DT, clampedDt / SUBSTEPS_PER_TICK);
     const n = UPPER_BODY_JOINTS.length;
+    const useTendons = muscleSettings?.driveMode === 'TENDON_MUSCLE';
     let selfCollisionActive = false;
+
+    if (!this.restingLengthsInitialized) {
+      this.kinematics.updateFK(this.q);
+      this.tendonRouter.initializeRestingLengths(this.kinematics);
+      this.restingLengthsInitialized = true;
+    }
 
     for (let step = 0; step < SUBSTEPS_PER_TICK; step++) {
       this.kinematics.updateFK(this.q);
@@ -153,10 +178,10 @@ export class PdTorqueController {
         }
       }
 
+      // First pass: compute PD desired torques + gravity torque
       for (let i = 0; i < n; i++) {
         const spec = UPPER_BODY_JOINTS[i];
 
-        // Compute descendant gravitational torque projected onto joint world axis
         let tauG = 0;
         const jPos = this.kinematics.jointWorldPos[i];
         const jAxis = this.kinematics.jointWorldAxis[i];
@@ -168,14 +193,12 @@ export class PdTorqueController {
           const rx = com.x - jPos.x;
           const rz = com.z - jPos.z;
           const fy = dMass * GRAVITY_Y;
-          // tau = r x (0, fy, 0) = (-rz * fy, 0, rx * fy)
           const tx = -rz * fy;
           const tz = rx * fy;
           tauG += tx * jAxis.x + tz * jAxis.z;
         }
         this.gravityTorque[i] = tauG;
 
-        // PD Control Law + optional gravity compensation + collision repulsion
         const err = this.qTarget[i] - this.q[i];
         const kp = spec.kp * settings.kpScale;
         const kd = spec.kd * settings.kdScale;
@@ -195,7 +218,44 @@ export class PdTorqueController {
         }
         this.torqueCmd[i] = tauCmd;
 
-        // Semi-implicit Euler integration
+        const coreIdx = CORE_TENDON_JOINT_INDEX.get(spec.id);
+        if (coreIdx !== undefined) {
+          this.desiredCoreTorques[coreIdx] = tauCmd;
+        }
+      }
+
+      // Phase 17: Update tendon routing + solve non-negative muscle tensions
+      this.tendonRouter.update(this.kinematics, subDt);
+      if (muscleSettings) {
+        const realized = this.muscleSolver.solve(
+          this.tendonRouter,
+          this.desiredCoreTorques,
+          subDt,
+          muscleSettings
+        );
+        if (useTendons) {
+          for (let j = 0; j < CORE_TENDON_JOINT_IDS.length; j++) {
+            const fullIdx = JOINT_INDEX_BY_ID.get(CORE_TENDON_JOINT_IDS[j]);
+            if (fullIdx !== undefined) {
+              const spec = UPPER_BODY_JOINTS[fullIdx];
+              const rt = realized[j];
+              this.torqueCmd[fullIdx] =
+                rt > spec.maxTorqueNm
+                  ? spec.maxTorqueNm
+                  : rt < -spec.maxTorqueNm
+                    ? -spec.maxTorqueNm
+                    : rt;
+            }
+          }
+        }
+      }
+
+      // Semi-implicit Euler integration using realized (tendon or PD) torque
+      for (let i = 0; i < n; i++) {
+        const spec = UPPER_BODY_JOINTS[i];
+        const tauCmd = this.torqueCmd[i];
+        const tauG = this.gravityTorque[i];
+
         const qDDot =
           (tauCmd - tauG - spec.damping * this.qDot[i]) /
           spec.effectiveInertia;
@@ -276,6 +336,17 @@ export class PdTorqueController {
 
   public getTelemetry(): RobotTwinTelemetry {
     return this.lastTelemetry;
+  }
+
+  public getMuscleTelemetry(): MusculoskeletalTelemetry {
+    return this.muscleSolver.getTelemetry();
+  }
+
+  public getMusculoskeletalSnapshot(
+    nowMs: number,
+    driveMode: MuscleControlSettings['driveMode']
+  ): MusculoskeletalSnapshot {
+    return this.muscleSolver.getSnapshot(nowMs, driveMode);
   }
 
   /**

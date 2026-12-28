@@ -16,6 +16,11 @@ import { PoseModelManager } from '../scene/poseModel';
 import { TrackedObjectsModelManager } from '../scene/trackedObjectsModel';
 import { PdTorqueController } from '../robot/pdTorqueController';
 import { RobotModelManager } from '../robot/robotModel';
+import { MuscleModelManager } from '../robot/muscleModel';
+import type {
+  MuscleControlSettings,
+  MusculoskeletalTelemetry,
+} from '../types/muscles';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -183,6 +188,26 @@ export default function Scene3D({
     anySaturated: false,
     anyLimitHit: false,
   });
+  // Phase 17 Musculoskeletal settings & throttled telemetry
+  const [muscleSettings, setMuscleSettings] = useState<MuscleControlSettings>({
+    driveMode: 'TENDON_MUSCLE',
+    strengthScale: 1.0,
+    forceVelocityEnabled: true,
+    showMuscles: true,
+    showPulleys: true,
+    xrayChassis: false,
+  });
+  const muscleSettingsRef = useRef<MuscleControlSettings>(muscleSettings);
+  muscleSettingsRef.current = muscleSettings;
+  const [muscleTelemetry, setMuscleTelemetry] =
+    useState<MusculoskeletalTelemetry>({
+      driveMode: 'TENDON_MUSCLE',
+      totalTensionN: 0,
+      peakMuscleId: '—',
+      peakLoadRatio: 0,
+      torqueResidualRmsNm: 0,
+      topMuscles: [],
+    });
   const [bsPanelOpen, setBsPanelOpen] = useState<boolean>(false);
   const [topBlendshapes, setTopBlendshapes] = useState<
     Array<{ name: string; value: number }>
@@ -337,6 +362,7 @@ export default function Scene3D({
     const robotController = new PdTorqueController();
     robotControllerRef.current = robotController;
     const robotModel = new RobotModelManager(scene);
+    const muscleModel = new MuscleModelManager(scene);
     const handMapper = new HandWorkspaceMapper();
     const fusionEngine = new MultiCameraFusionEngine();
     const grabController = new GrabController();
@@ -880,9 +906,11 @@ export default function Scene3D({
           liveRobotFrame,
           nowMs,
           dtSec,
-          robotSettingsRef.current
+          robotSettingsRef.current,
+          muscleSettingsRef.current
         );
         const baseX = rMode === 'SIDE_BY_SIDE' ? 0.58 : 0.0;
+        robotModel.setXRayChassis(muscleSettingsRef.current.xrayChassis);
         robotModel.syncFromController(
           robotController,
           true,
@@ -891,8 +919,20 @@ export default function Scene3D({
           0.62,
           0.0
         );
+        muscleModel.sync(
+          robotController.tendonRouter,
+          robotController.muscleSolver,
+          muscleSettingsRef.current.showMuscles,
+          muscleSettingsRef.current.showPulleys
+        );
       } else {
         robotModel.syncFromController(robotController, false, false, 0, 0.62, 0);
+        muscleModel.sync(
+          robotController.tendonRouter,
+          robotController.muscleSolver,
+          false,
+          false
+        );
       }
       controls.update();
       renderer.render(scene, camera);
@@ -918,6 +958,7 @@ export default function Scene3D({
         });
         if (robotViewModeRef.current !== 'SANDBOX') {
           setRobotTelemetry(robotController.getTelemetry());
+          setMuscleTelemetry(robotController.getMuscleTelemetry());
         }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
@@ -953,6 +994,7 @@ export default function Scene3D({
       faceModel.dispose();
       trackedPropsModel.dispose();
       robotModel.dispose();
+      muscleModel.dispose();
       robotControllerRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
@@ -1068,6 +1110,9 @@ export default function Scene3D({
             settings={robotSettings}
             onUpdateSettings={setRobotSettings}
             telemetry={robotTelemetry}
+            muscleSettings={muscleSettings}
+            onUpdateMuscleSettings={setMuscleSettings}
+            muscleTelemetry={muscleTelemetry}
             onResetStandby={() => robotControllerRef.current?.resetToStandby()}
           />
         )}
