@@ -28,12 +28,9 @@ interface MappedBoneEntry {
 
 function normalizeBoneName(raw: string): string {
   return raw
-    .replace(/^mixamorig:?/i, '')
-    .replace(/^Armature_/i, '')
-    .replace(/^CC_Base_/i, '')
-    .replace(/^Bip01_/i, '')
-    .replace(/[\s\-_.]/g, '')
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/^(mixamorig\d*|armature|cc_base|bip01|j_bip)?[:_.\-\s]*/g, '')
+    .replace(/[^a-z0-9]/g, '');
 }
 
 const BONE_PATTERNS: ReadonlyArray<{ key: string; re: RegExp }> = [
@@ -372,6 +369,9 @@ export class GlbHumanoidModel {
         applyDelta(`${s}_${f}3`, pip * 0.65, 0, 0);
       }
     }
+
+    // CRITICAL: flush updated bone matrices so Three.js SkinnedMesh renders immediately!
+    this.root.updateMatrixWorld(true);
   }
 
   public getMappedBoneWorldPosition(

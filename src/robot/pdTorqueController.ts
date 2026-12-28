@@ -43,6 +43,7 @@ import { FingerTendonActuator } from './fingerTendons';
 import { syncRealPropToObject } from './graspObjects';
 import { TactileGraspSolver } from './tactileGrasp';
 import {
+  applyTestWaveTargets,
   extractUpperBodyTargets,
   RobotKinematicsTree,
 } from './robotKinematics';
@@ -161,9 +162,15 @@ export class PdTorqueController {
     tactileSettings?: TactileControlSettings,
     robotBaseX = 0,
     neuromotorSettings?: NeuromotorSettings,
-    hardwareSettings?: HardwareBridgeSettings
+    hardwareSettings?: HardwareBridgeSettings,
+    testWaveEnabled = false
   ): RobotTwinTelemetry {
-    extractUpperBodyTargets(frame, this.qTarget, this.lastSeenRef, nowMs);
+    if (testWaveEnabled) {
+      applyTestWaveTargets(this.qTarget, nowMs);
+      this.lastSeenRef.value = nowMs;
+    } else {
+      extractUpperBodyTargets(frame, this.qTarget, this.lastSeenRef, nowMs);
+    }
 
     if (tactileSettings?.syncRealProp && frame?.trackedObjects3D?.[0]) {
       syncRealPropToObject(

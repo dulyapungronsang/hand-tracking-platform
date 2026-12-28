@@ -313,6 +313,13 @@ export default function Scene3D({
   });
   const [framingMode, setFramingMode] =
     useState<HumanoidFramingMode>('FULL_BODY');
+  const [testWaveEnabled, setTestWaveEnabled] = useState(false);
+  const testWaveEnabledRef = useRef(testWaveEnabled);
+  testWaveEnabledRef.current = testWaveEnabled;
+  const [robotInputSource, setRobotInputSource] = useState<
+    'WAVE' | 'POSE+HANDS' | 'HANDS_ONLY' | 'NO_INPUT'
+  >('NO_INPUT');
+  const robotInputSourceRef = useRef(robotInputSource);
   const [robotTelemetry, setRobotTelemetry] = useState<RobotTwinTelemetry>({
     activeDof: 44,
     peakTorqueNm: 0,
@@ -325,7 +332,7 @@ export default function Scene3D({
   });
   // Phase 17 Musculoskeletal settings & throttled telemetry
   const [muscleSettings, setMuscleSettings] = useState<MuscleControlSettings>({
-    driveMode: 'TENDON_MUSCLE',
+    driveMode: 'IDEAL_PD',
     strengthScale: 1.0,
     forceVelocityEnabled: true,
     showMuscles: false,
@@ -1178,6 +1185,13 @@ export default function Scene3D({
                 })),
               }
             : null);
+        robotInputSourceRef.current = testWaveEnabledRef.current
+          ? 'WAVE'
+          : liveRobotFrame?.pose3D || liveRobotFrame?.solvedBody
+            ? 'POSE+HANDS'
+            : (liveRobotFrame?.hands?.length ?? 0) > 0
+              ? 'HANDS_ONLY'
+              : 'NO_INPUT';
         const baseX = rMode === 'SIDE_BY_SIDE' ? 0.9 : 0.0;
         robotController.step(
           liveRobotFrame,
@@ -1188,7 +1202,8 @@ export default function Scene3D({
           tactileSettingsRef.current,
           baseX,
           neuromotorSettingsRef.current,
-          hardwareSettingsRef.current
+          hardwareSettingsRef.current,
+          testWaveEnabledRef.current
         );
         robotModel.setXRayChassis(muscleSettingsRef.current.xrayChassis);
         robotModel.syncFromController(
@@ -1405,6 +1420,7 @@ export default function Scene3D({
           );
           setHardwareSnapshot(robotController.getHardwareSnapshot());
           setHardwareHistory([...robotController.hardwareBridge.history]);
+          setRobotInputSource(robotInputSourceRef.current);
         }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
@@ -2074,6 +2090,9 @@ export default function Scene3D({
                   'Xbot.glb'
                 );
               }}
+              testWaveEnabled={testWaveEnabled}
+              onToggleTestWave={() => setTestWaveEnabled((p) => !p)}
+              inputSourceLabel={robotInputSource}
               settings={robotSettings}
               onUpdateSettings={setRobotSettings}
               telemetry={robotTelemetry}

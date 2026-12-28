@@ -44,6 +44,9 @@ export interface RobotControlPanelProps {
   onChangeFramingMode?: (mode: HumanoidFramingMode) => void;
   onUploadGlbFile?: (file: File) => void;
   onLoadXbot?: () => void;
+  testWaveEnabled?: boolean;
+  onToggleTestWave?: () => void;
+  inputSourceLabel?: 'WAVE' | 'POSE+HANDS' | 'HANDS_ONLY' | 'NO_INPUT';
 }
 
 export default function RobotControlPanel({
@@ -69,6 +72,9 @@ export default function RobotControlPanel({
   onChangeFramingMode,
   onUploadGlbFile,
   onLoadXbot,
+  testWaveEnabled = false,
+  onToggleTestWave,
+  inputSourceLabel = 'NO_INPUT',
 }: RobotControlPanelProps) {
   const [open, setOpen] = useState(true);
   const [muscleOpen, setMuscleOpen] = useState(false);
@@ -115,8 +121,15 @@ export default function RobotControlPanel({
               </div>
               <div className="truncate text-zinc-300">
                 {glbStatus.state === 'LOADED'
-                  ? `${glbStatus.sourceName} · ${glbStatus.mappedBones}/${glbStatus.totalBones} bones`
+                  ? glbStatus.sourceName
                   : glbStatus.errorMessage ?? glbStatus.sourceName}
+              </div>
+              <div className="font-mono text-[9px] text-zinc-400">
+                Bones: {glbStatus.mappedBones}/{glbStatus.totalBones} · Input:{' '}
+                <strong className={inputSourceLabel === 'NO_INPUT' ? 'text-zinc-500' : 'text-emerald-300'}>
+                  {inputSourceLabel}
+                </strong>{' '}
+                · Mode: {muscleSettings?.driveMode === 'TENDON_MUSCLE' ? 'TENDON' : 'IDEAL_PD'}
               </div>
               <div className="flex gap-1">
                 <label className="flex-1 cursor-pointer rounded border border-cyan-500/40 bg-cyan-500/15 py-1 text-center font-semibold text-cyan-200 hover:bg-cyan-500/25">
@@ -139,6 +152,19 @@ export default function RobotControlPanel({
                 >
                   Load Xbot
                 </button>
+                {onToggleTestWave && (
+                  <button
+                    type="button"
+                    onClick={onToggleTestWave}
+                    className={`flex-1 rounded border py-1 font-semibold ${
+                      testWaveEnabled
+                        ? 'border-emerald-500/60 bg-emerald-500/25 text-emerald-200'
+                        : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    {testWaveEnabled ? 'Stop Wave' : 'Test Wave'}
+                  </button>
+                )}
               </div>
               {onChangeFramingMode && (
                 <div className="grid grid-cols-2 gap-1">

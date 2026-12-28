@@ -41,6 +41,38 @@ function setTarget(out: Float32Array, id: string, val: number): void {
 }
 
 /**
+ * Lightweight 1-click Test Wave generator (drives right shoulder, elbow, head,
+ * and fingers sinusoidally so users can verify `.glb` rigging even with camera off).
+ */
+export function applyTestWaveTargets(outTargets: Float32Array, nowMs: number): void {
+  const t = nowMs * 0.001;
+  const wave = Math.sin(t * 4.2);
+  const nod = Math.sin(t * 1.8);
+  const curl = 0.5 + 0.5 * Math.sin(t * 3.0);
+
+  setTarget(outTargets, 'spine_yaw', Math.sin(t * 1.1) * 0.14);
+  setTarget(outTargets, 'neck_yaw', Math.sin(t * 1.4) * 0.28);
+  setTarget(outTargets, 'neck_pitch', nod * 0.16);
+
+  // Raise right arm & wave forearm
+  setTarget(outTargets, 'r_shoulder_pitch', -1.25);
+  setTarget(outTargets, 'r_shoulder_roll', -0.55 - wave * 0.22);
+  setTarget(outTargets, 'r_elbow_flex', 1.35 + wave * 0.38);
+
+  // Gentle left arm balance
+  setTarget(outTargets, 'l_shoulder_pitch', -0.35 + Math.sin(t * 1.6) * 0.18);
+  setTarget(outTargets, 'l_shoulder_roll', 0.22);
+  setTarget(outTargets, 'l_elbow_flex', 0.55);
+
+  for (const f of ['index', 'middle', 'ring', 'pinky'] as const) {
+    setTarget(outTargets, `r_${f}_mcp_flex`, curl * 1.1);
+    setTarget(outTargets, `r_${f}_pip_flex`, curl * 0.95);
+    setTarget(outTargets, `l_${f}_mcp_flex`, (1 - curl) * 0.65);
+    setTarget(outTargets, `l_${f}_pip_flex`, (1 - curl) * 0.55);
+  }
+}
+
+/**
  * Vision-to-Joint Angle Retargeting from `FusedHandFrame` / `SolvedBodyPose`
  * directly into the 44-DOF robot target array (`outTargets`).
  */
@@ -191,6 +223,25 @@ export function extractUpperBodyTargets(
     mapFinger('middle', 9, 10, 11, 12);
     mapFinger('ring', 13, 14, 15, 16);
     mapFinger('pinky', 17, 18, 19, 20);
+
+    // Tier 3 (Hands-Only Fallback): drive arm shoulder/elbow toward wrist #0 when pose is missing
+    if (!pts || pts.length < 25) {
+      const sign = s === 'l' ? 1 : -1;
+      const shX = sign * 0.2;
+      const shY = 1.05;
+      const shZ = 0.0;
+      const w0 = lm[0];
+      const dx = w0.x - shX;
+      const dy = w0.y - shY;
+      const dz = w0.z - shZ;
+      const reach = Math.hypot(dx, dy, dz);
+      const liftPitch = clamp(-Math.atan2(dy + 0.15, Math.max(0.18, Math.abs(dz) + 0.25)) - 0.35, -2.0, 0.45);
+      const sideRoll = clamp(dx * 1.4, -1.2, 1.2);
+      const elBend = clamp(1.75 - reach * 1.6, 0.15, 2.05);
+      setTarget(outTargets, `${s}_shoulder_pitch`, liftPitch);
+      setTarget(outTargets, `${s}_shoulder_roll`, sideRoll);
+      setTarget(outTargets, `${s}_elbow_flex`, elBend);
+    }
   }
 }
 
