@@ -162,7 +162,7 @@ export default function CalibrationPanel({
   onClearAllCalibrations,
   embedded = false,
 }: CalibrationPanelProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [calibrationMethod, setCalibrationMethod] =
     useState<CalibrationMethod>('CHARUCO_BA');
   const [charucoSquareMm, setCharucoSquareMm] = useState<number>(35);

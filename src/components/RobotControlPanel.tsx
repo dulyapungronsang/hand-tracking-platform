@@ -71,9 +71,9 @@ export default function RobotControlPanel({
   onLoadXbot,
 }: RobotControlPanelProps) {
   const [open, setOpen] = useState(true);
-  const [muscleOpen, setMuscleOpen] = useState(true);
-  const [tactileOpen, setTactileOpen] = useState(true);
-  const [neuroOpen, setNeuroOpen] = useState(true);
+  const [muscleOpen, setMuscleOpen] = useState(false);
+  const [tactileOpen, setTactileOpen] = useState(false);
+  const [neuroOpen, setNeuroOpen] = useState(false);
 
   return (
     <div

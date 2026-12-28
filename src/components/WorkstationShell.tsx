@@ -173,6 +173,7 @@ export default function WorkstationShell({
   const [copiedCode, setCopiedCode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     const effectiveHide =
@@ -266,10 +267,10 @@ export default function WorkstationShell({
     >
       {topBanner}
 
-      {/* Zone A — Top Command Bar (44px fixed, hidden in Zen Mode) */}
+      {/* Zone A — Clean h-12 Top Command Bar (max 5 primary controls + More menu) */}
       {!layout.zenMode && (
       <header
-        className="flex h-11 shrink-0 items-center justify-between gap-2 px-3"
+        className="flex h-12 shrink-0 items-center justify-between gap-3 px-3.5"
         style={{
           backgroundColor: 'var(--bg-chassis)',
           borderBottom: '1px solid var(--line-default)',
@@ -370,81 +371,112 @@ export default function WorkstationShell({
           ))}
         </div>
 
-        {/* Right: Health + Presets + Wizard + Backup + Cmd+K + ? + Zen + Cam + Dock + Safety */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          {healthReport && onExecuteHealthFix && (
-            <HealthDoctorPopover
-              report={healthReport}
-              onExecuteFix={onExecuteHealthFix}
-            />
-          )}
+        {/* Right: Primary Controls (Preset, Local Cam, More ⋯, and E-STOP when active) */}
+        <div className="flex shrink-0 items-center gap-2">
           {presetSlot}
-          {wizardButtonSlot}
-          {onBackupRestored && onBackupResetAll && (
-            <WorkspaceBackupPopover
-              onRestored={onBackupRestored}
-              onResetAll={onBackupResetAll}
-            />
-          )}
-          <button
-            type="button"
-            onClick={() =>
-              setLayout((prev) => ({ ...prev, zenMode: !prev.zenMode }))
-            }
-            className="hud-btn h-7 px-2 text-[9px]"
-            title="Zen / Broadcast Demo Mode (Tab)"
-          >
-            ZEN
-          </button>
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            className="hud-btn h-7 gap-1 px-2 text-[9px]"
-            title="Open Command Palette (Ctrl+K / ⌘K)"
-          >
-            <span>⌘K</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setCheatsheetOpen(true)}
-            className="hud-btn h-7 w-7 px-0 text-[10px]"
-            title="Keyboard Shortcuts (?)"
-          >
-            ?
-          </button>
           <button
             type="button"
             onClick={onToggleLocalCam}
             className={`hud-btn ${localCamActive ? 'hud-btn-active' : ''}`}
           >
-            CAM: {localCamActive ? 'ON' : 'OFF'}
+            Cam: {localCamActive ? 'On' : 'Off'}
           </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              setLayout((prev) => ({
-                ...prev,
-                bottomDockOpen: !prev.bottomDockOpen,
-              }))
-            }
-            className={`hud-btn ${layout.bottomDockOpen ? 'hud-btn-active' : ''}`}
-            title="Toggle Bottom Telemetry Dock"
-          >
-            <span
-              className="inline-block h-1.5 w-1.5 rounded-full"
-              style={{
-                backgroundColor: layout.bottomDockOpen
-                  ? 'var(--sig-cyan)'
-                  : 'var(--ink-muted)',
-              }}
-            />
-            DOCK
-          </button>
+          {/* Compact More (⋯) Popover housing secondary utilities */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setMoreOpen((p) => !p)}
+              className={`hud-btn px-2.5 ${moreOpen ? 'hud-btn-active' : ''}`}
+              title="More tools (Setup Wizard, Health, Backup, Hotkeys, Dock, Zen)"
+            >
+              ⋯
+            </button>
+            {moreOpen && (
+              <div
+                className="hud-panel absolute right-0 top-10 z-50 flex w-64 flex-col gap-2 p-3 shadow-2xl"
+                style={{ backgroundColor: 'var(--bg-chassis)' }}
+              >
+                <div className="flex items-center justify-between border-b border-[var(--line-subtle)] pb-1.5">
+                  <span className="hud-label">Utilities</span>
+                  <button
+                    type="button"
+                    onClick={() => setMoreOpen(false)}
+                    className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {healthReport && onExecuteHealthFix && (
+                    <HealthDoctorPopover
+                      report={healthReport}
+                      onExecuteFix={(id) => {
+                        setMoreOpen(false);
+                        onExecuteHealthFix(id);
+                      }}
+                    />
+                  )}
+                  {wizardButtonSlot}
+                  {onBackupRestored && onBackupResetAll && (
+                    <WorkspaceBackupPopover
+                      onRestored={onBackupRestored}
+                      onResetAll={onBackupResetAll}
+                    />
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 border-t border-[var(--line-subtle)] pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setPaletteOpen(true);
+                    }}
+                    className="hud-btn"
+                  >
+                    Commands (⌘K)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setCheatsheetOpen(true);
+                    }}
+                    className="hud-btn"
+                  >
+                    Hotkeys (?)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setLayout((prev) => ({
+                        ...prev,
+                        bottomDockOpen: !prev.bottomDockOpen,
+                      }));
+                    }}
+                    className={`hud-btn ${layout.bottomDockOpen ? 'hud-btn-active' : ''}`}
+                  >
+                    {layout.bottomDockOpen ? 'Hide Dock' : 'Show Dock'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setLayout((prev) => ({ ...prev, zenMode: !prev.zenMode }));
+                    }}
+                    className="hud-btn"
+                  >
+                    Zen Mode
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           {showSafetyCluster && (
             <div
-              className="flex items-center gap-1.5 pl-1.5"
+              className="flex items-center gap-1.5 pl-2"
               style={{ borderLeft: '1px solid var(--line-default)' }}
             >
               <button
@@ -460,10 +492,10 @@ export default function WorkstationShell({
                 }`}
               >
                 {hardwareState === 'ESTOP'
-                  ? 'CLR E-STOP'
+                  ? 'Clear E-Stop'
                   : isArmed
-                    ? 'DISARM'
-                    : 'ARM'}
+                    ? 'Disarm'
+                    : 'Arm'}
               </button>
               <button
                 type="button"
@@ -471,7 +503,7 @@ export default function WorkstationShell({
                 className="hud-estop"
                 title="Emergency Stop (Escape when armed)"
               >
-                E-STOP [ESC]
+                E-STOP
               </button>
             </div>
           )}
@@ -569,22 +601,35 @@ export default function WorkstationShell({
               </div>
             )}
 
-            {/* Collapsible Local Camera PiP Slot (bottom-left) */}
+            {/* Collapsible Local Camera PiP Slot (bottom-left, clean framed card) */}
             {!layout.zenMode && pipSlot && (
-              <div className="pointer-events-auto absolute bottom-3 left-3 z-10">
+              <div className="pointer-events-auto absolute bottom-4 left-4 z-10">
                 {layout.pipVisible ? (
-                  <div className="relative">
+                  <div className="overflow-hidden rounded-md border border-[var(--line-default)] bg-[var(--bg-chassis)] shadow-lg">
+                    <div className="flex items-center justify-between gap-3 border-b border-[var(--line-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className="inline-block h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: localCamActive
+                              ? 'var(--sig-nominal)'
+                              : 'var(--ink-muted)',
+                          }}
+                        />
+                        Local Cam
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLayout((prev) => ({ ...prev, pipVisible: false }))
+                        }
+                        className="rounded px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)] hover:bg-[var(--bg-control)] hover:text-[var(--ink-primary)]"
+                        title="Collapse Camera PiP"
+                      >
+                        −
+                      </button>
+                    </div>
                     {pipSlot}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLayout((prev) => ({ ...prev, pipVisible: false }))
-                      }
-                      className="hud-btn absolute right-1.5 top-1.5 px-1.5 py-0.5 text-[9px]"
-                      title="Hide Camera PiP"
-                    >
-                      −
-                    </button>
                   </div>
                 ) : (
                   <button
@@ -592,9 +637,9 @@ export default function WorkstationShell({
                     onClick={() =>
                       setLayout((prev) => ({ ...prev, pipVisible: true }))
                     }
-                    className="hud-overlay px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    className="hud-overlay px-3 py-1.5 font-mono text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   >
-                    + Show Cam PiP
+                    + Show Local Cam
                   </button>
                 )}
               </div>

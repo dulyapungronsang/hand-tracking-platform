@@ -2,22 +2,22 @@
  * Tailwind v3/v4 safe: uses standard CSS custom properties & semantic classes.
  */
 :root {
-  /* Surfaces */
-  --bg-void: #090a0c;
-  --bg-chassis: #0f1115;
-  --bg-panel: #14171c;
-  --bg-elevated: #1b1f26;
-  --bg-control: #222730;
+  /* Surfaces — softened natural dark matte slate */
+  --bg-void: #0d1016;
+  --bg-chassis: #13161d;
+  --bg-panel: #191d26;
+  --bg-elevated: #202531;
+  --bg-control: #242a36;
 
   /* Hairline Borders (1px) */
-  --line-subtle: #232832;
-  --line-default: #2f3644;
-  --line-strong: #475266;
+  --line-subtle: #262c3a;
+  --line-default: #2e3545;
+  --line-strong: #465066;
 
   /* Ink */
-  --ink-primary: #e6eaf0;
-  --ink-secondary: #98a2b3;
-  --ink-muted: #5f697a;
+  --ink-primary: #eef1f6;
+  --ink-secondary: #a3aec2;
+  --ink-muted: #6f7a8f;
 
   /* Engineering Status Signals (10% accent budget) */
   --sig-cyan: #22d3ee;
@@ -26,8 +26,8 @@
   --sig-critical: #ef4444;
 
   /* Radii & Typography */
-  --radius-sharp: 2px;
-  --radius-panel: 4px;
+  --radius-sharp: 4px;
+  --radius-panel: 6px;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 }
 
@@ -39,21 +39,20 @@
 }
 
 .hud-overlay {
-  background-color: rgba(15, 17, 21, 0.92);
+  background-color: rgba(19, 22, 29, 0.94);
   border: 1px solid var(--line-default);
   border-radius: var(--radius-sharp);
-  backdrop-filter: blur(2px);
+  backdrop-filter: blur(4px);
   color: var(--ink-primary);
 }
 
 .hud-label {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
+  line-height: 1.3;
+  letter-spacing: 0.03em;
+  color: var(--ink-secondary);
 }
 
 .hud-value,
@@ -64,25 +63,26 @@
 }
 
 .hud-kpi {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1.2;
 }
 
 .hud-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
+  min-height: 32px;
   background-color: var(--bg-control);
   border: 1px solid var(--line-default);
   border-radius: var(--radius-sharp);
   color: var(--ink-secondary);
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.1;
+  padding: 6px 10px;
   transition: background-color 75ms ease, border-color 75ms ease, color 75ms ease;
   cursor: pointer;
 }
