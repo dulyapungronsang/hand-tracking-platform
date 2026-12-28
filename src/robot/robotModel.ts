@@ -1,0 +1,273 @@
+import * as THREE from 'three';
+import { UPPER_BODY_JOINTS } from '../types/robot';
+import type { PdTorqueController } from './pdTorqueController';
+import { RobotKinematicsTree } from './robotKinematics';
+
+const COLOR_LOW = new THREE.Color(0x22d3ee);  // Cyan < 40%
+const COLOR_MID = new THREE.Color(0xf59e0b);  // Amber 40-80%
+const COLOR_HIGH = new THREE.Color(0xf43f5e); // Crimson > 80% or limit
+
+/**
+ * Procedural Industrial Upper-Body Humanoid Robot Digital Twin in Three.js.
+ * Uses matte slate/aluminum chassis links, machined joint cylinders, live torque
+ * load rings, and an optional translucent cyan wireframe Target Ghost overlay.
+ */
+export class RobotModelManager {
+  public readonly rootGroup: THREE.Group;
+  private readonly ghostGroup: THREE.Group;
+  private readonly linkGroups: Record<string, THREE.Group> = {};
+  private readonly ghostGroups: Record<string, THREE.Group> = {};
+  private readonly torqueRingMats: THREE.MeshStandardMaterial[] = [];
+  private readonly ghostKinematics = new RobotKinematicsTree();
+  private readonly disposables: Array<{ dispose: () => void }> = [];
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScale = new THREE.Vector3();
+
+  constructor(scene: THREE.Scene) {
+    this.rootGroup = new THREE.Group();
+    this.rootGroup.visible = false;
+    scene.add(this.rootGroup);
+
+    this.ghostGroup = new THREE.Group();
+    this.ghostGroup.visible = false;
+    scene.add(this.ghostGroup);
+
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2430,
+      roughness: 0.42,
+      metalness: 0.65,
+    });
+    const alloyMat = new THREE.MeshStandardMaterial({
+      color: 0x525d70,
+      roughness: 0.28,
+      metalness: 0.85,
+    });
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: 0x0b1120,
+      roughness: 0.12,
+      metalness: 0.9,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.65,
+    });
+    const ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    this.disposables.push(chassisMat, alloyMat, visorMat, ghostMat);
+
+    // Industrial pedestal anchored under pelvis
+    const pedGeo = new THREE.CylinderGeometry(0.18, 0.24, 0.62, 24);
+    const pedMesh = new THREE.Mesh(pedGeo, chassisMat);
+    pedMesh.position.set(0, -0.34, 0);
+    pedMesh.castShadow = true;
+    pedMesh.receiveShadow = true;
+
+    const pelvisLink = new THREE.Group();
+    pelvisLink.matrixAutoUpdate = false;
+    const pelvisGeo = new THREE.BoxGeometry(0.28, 0.11, 0.16);
+    const pelvisMesh = new THREE.Mesh(pelvisGeo, alloyMat);
+    pelvisMesh.castShadow = true;
+    pelvisLink.add(pelvisMesh, pedMesh);
+    this.rootGroup.add(pelvisLink);
+    this.linkGroups.pelvis_link = pelvisLink;
+    this.disposables.push(pedGeo, pelvisGeo);
+
+    // Ghost pelvis holder
+    const gPelvis = new THREE.Group();
+    gPelvis.matrixAutoUpdate = false;
+    this.ghostGroup.add(gPelvis);
+    this.ghostGroups.pelvis_link = gPelvis;
+
+    // Reusable geometries for machined joints & limb links
+    const ringGeo = new THREE.TorusGeometry(0.032, 0.0055, 8, 20);
+    const smallRingGeo = new THREE.TorusGeometry(0.014, 0.0025, 6, 14);
+    const cylGeo = new THREE.CylinderGeometry(0.04, 0.034, 1, 12);
+    const handBoxGeo = new THREE.BoxGeometry(0.072, 0.088, 0.024);
+    const chestGeo = new THREE.BoxGeometry(0.36, 0.36, 0.18);
+    const clavicleGeo = new THREE.BoxGeometry(0.46, 0.06, 0.12);
+    const headGeo = new THREE.BoxGeometry(0.15, 0.18, 0.16);
+    const visorGeo = new THREE.BoxGeometry(0.12, 0.038, 0.025);
+    this.disposables.push(
+      ringGeo,
+      smallRingGeo,
+      cylGeo,
+      handBoxGeo,
+      chestGeo,
+      clavicleGeo,
+      headGeo,
+      visorGeo
+    );
+
+    // Create one link group per joint spec
+    for (let i = 0; i < UPPER_BODY_JOINTS.length; i++) {
+      const spec = UPPER_BODY_JOINTS[i];
+      const lg = new THREE.Group();
+      lg.matrixAutoUpdate = false;
+
+      const isMajor =
+        spec.id.includes('shoulder') ||
+        spec.id.includes('elbow') ||
+        spec.id.includes('spine') ||
+        spec.id.includes('neck') ||
+        spec.id.includes('wrist');
+
+      // Live torque load ring material
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 0.75,
+        roughness: 0.3,
+        metalness: 0.5,
+      });
+      this.torqueRingMats.push(ringMat);
+      this.disposables.push(ringMat);
+
+      const ringMesh = new THREE.Mesh(isMajor ? ringGeo : smallRingGeo, ringMat);
+      if (spec.axis === 'x') ringMesh.rotation.y = Math.PI * 0.5;
+      else if (spec.axis === 'y') ringMesh.rotation.x = Math.PI * 0.5;
+      lg.add(ringMesh);
+
+      // Attach sculpted industrial geometry to key links
+      if (spec.linkName === 'chest_link') {
+        const torso = new THREE.Mesh(chestGeo, chassisMat);
+        torso.position.set(0, 0.2, 0);
+        torso.castShadow = true;
+        const clav = new THREE.Mesh(clavicleGeo, alloyMat);
+        clav.position.set(0, 0.36, 0);
+        clav.castShadow = true;
+        lg.add(torso, clav);
+      } else if (spec.linkName === 'head_link') {
+        const head = new THREE.Mesh(headGeo, chassisMat);
+        head.position.set(0, 0.1, 0);
+        head.castShadow = true;
+        const visor = new THREE.Mesh(visorGeo, visorMat);
+        visor.position.set(0, 0.11, 0.082);
+        lg.add(head, visor);
+      } else if (spec.linkName.endsWith('_upper_arm_link')) {
+        const arm = new THREE.Mesh(cylGeo, chassisMat);
+        arm.scale.set(0.95, spec.linkLengthM, 0.95);
+        arm.position.set(0, -spec.linkLengthM * 0.5, 0);
+        arm.castShadow = true;
+        lg.add(arm);
+      } else if (spec.linkName.endsWith('_elbow_link')) {
+        const fore = new THREE.Mesh(cylGeo, alloyMat);
+        fore.scale.set(0.78, 0.25, 0.78);
+        fore.position.set(0, -0.125, 0);
+        fore.castShadow = true;
+        lg.add(fore);
+      } else if (spec.linkName.endsWith('_wrist_link')) {
+        const palm = new THREE.Mesh(handBoxGeo, chassisMat);
+        palm.position.set(0, 0.044, 0);
+        palm.castShadow = true;
+        lg.add(palm);
+      } else if (
+        spec.linkName.includes('_thumb_') ||
+        spec.linkName.includes('_index_') ||
+        spec.linkName.includes('_middle_') ||
+        spec.linkName.includes('_ring_') ||
+        spec.linkName.includes('_pinky_')
+      ) {
+        if (!spec.linkName.endsWith('_knuckle')) {
+          const seg = new THREE.Mesh(cylGeo, alloyMat);
+          seg.scale.set(0.22, spec.linkLengthM, 0.22);
+          seg.position.set(0, spec.linkLengthM * 0.5, 0);
+          lg.add(seg);
+        }
+      }
+
+      this.rootGroup.add(lg);
+      this.linkGroups[spec.linkName] = lg;
+
+      // Matching translucent cyan wireframe ghost links for major body parts
+      const gg = new THREE.Group();
+      gg.matrixAutoUpdate = false;
+      if (spec.linkName === 'chest_link') {
+        const gTorso = new THREE.Mesh(chestGeo, ghostMat);
+        gTorso.position.set(0, 0.2, 0);
+        gg.add(gTorso);
+      } else if (spec.linkName === 'head_link') {
+        const gHead = new THREE.Mesh(headGeo, ghostMat);
+        gHead.position.set(0, 0.1, 0);
+        gg.add(gHead);
+      } else if (spec.linkName.endsWith('_upper_arm_link')) {
+        const gArm = new THREE.Mesh(cylGeo, ghostMat);
+        gArm.scale.set(1.0, spec.linkLengthM, 1.0);
+        gArm.position.set(0, -spec.linkLengthM * 0.5, 0);
+        gg.add(gArm);
+      } else if (spec.linkName.endsWith('_elbow_link')) {
+        const gFore = new THREE.Mesh(cylGeo, ghostMat);
+        gFore.scale.set(0.82, 0.25, 0.82);
+        gFore.position.set(0, -0.125, 0);
+        gg.add(gFore);
+      }
+      this.ghostGroup.add(gg);
+      this.ghostGroups[spec.linkName] = gg;
+    }
+  }
+
+  public syncFromController(
+    controller: PdTorqueController,
+    visible: boolean,
+    showTargetGhost: boolean,
+    baseX: number,
+    baseY: number,
+    baseZ: number
+  ): void {
+    this.rootGroup.visible = visible;
+    this.ghostGroup.visible = visible && showTargetGhost;
+    if (!visible) return;
+
+    controller.kinematics.setBasePosition(baseX, baseY, baseZ);
+    const mats = controller.kinematics.linkWorldMatrices;
+
+    for (const [linkName, group] of Object.entries(this.linkGroups)) {
+      const m = mats[linkName];
+      if (!m) continue;
+      group.matrix.copy(m);
+      group.matrixWorldNeedsUpdate = true;
+    }
+
+    // Update live emissive torque rings in-place
+    for (let i = 0; i < UPPER_BODY_JOINTS.length; i++) {
+      const spec = UPPER_BODY_JOINTS[i];
+      const ratio = Math.min(1, Math.abs(controller.torqueCmd[i]) / Math.max(0.01, spec.maxTorqueNm));
+      const mat = this.torqueRingMats[i];
+      if (controller.limitHit[i] || ratio > 0.8) {
+        mat.emissive.copy(COLOR_HIGH);
+        mat.emissiveIntensity = 1.1;
+      } else if (ratio > 0.4) {
+        mat.emissive.copy(COLOR_MID);
+        mat.emissiveIntensity = 0.85;
+      } else {
+        mat.emissive.copy(COLOR_LOW);
+        mat.emissiveIntensity = 0.65;
+      }
+    }
+
+    if (showTargetGhost) {
+      this.ghostKinematics.setBasePosition(baseX, baseY, baseZ);
+      this.ghostKinematics.updateFK(controller.qTarget);
+      const gmats = this.ghostKinematics.linkWorldMatrices;
+      for (const [linkName, group] of Object.entries(this.ghostGroups)) {
+        const gm = gmats[linkName];
+        if (!gm) continue;
+        gm.decompose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        group.matrix.copy(gm);
+        group.matrixWorldNeedsUpdate = true;
+      }
+    }
+  }
+
+  public dispose(): void {
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+    this.disposables.length = 0;
+    this.rootGroup.removeFromParent();
+    this.ghostGroup.removeFromParent();
+  }
+}

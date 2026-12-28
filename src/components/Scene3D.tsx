@@ -14,8 +14,16 @@ import { HandModelManager } from '../scene/handModel';
 import { PhysicsWorld } from '../scene/physicsWorld';
 import { PoseModelManager } from '../scene/poseModel';
 import { TrackedObjectsModelManager } from '../scene/trackedObjectsModel';
+import { PdTorqueController } from '../robot/pdTorqueController';
+import { RobotModelManager } from '../robot/robotModel';
+import type {
+  RobotControlSettings,
+  RobotTwinTelemetry,
+  RobotViewMode,
+} from '../types/robot';
 import { AccuracyBenchmarkSuite } from '../vision/benchmarkSuite';
 import BenchmarkPanel from './BenchmarkPanel';
+import RobotControlPanel from './RobotControlPanel';
 import { RemoteHandsManager } from '../scene/remoteHands';
 import { SandboxObjectManager } from '../scene/sandboxObjects';
 import {
@@ -151,6 +159,30 @@ export default function Scene3D({
   const benchmarkSuiteRef = useRef<AccuracyBenchmarkSuite>(
     new AccuracyBenchmarkSuite()
   );
+  // Phase 16 Upper-Body Humanoid Robot Digital Twin state
+  const [robotViewMode, setRobotViewMode] = useState<RobotViewMode>('SANDBOX');
+  const robotViewModeRef = useRef<RobotViewMode>(robotViewMode);
+  robotViewModeRef.current = robotViewMode;
+  const [robotSettings, setRobotSettings] = useState<RobotControlSettings>({
+    kpScale: 1.0,
+    kdScale: 1.0,
+    gravityCompEnabled: true,
+    selfCollisionEnabled: true,
+    showTargetGhost: true,
+  });
+  const robotSettingsRef = useRef<RobotControlSettings>(robotSettings);
+  robotSettingsRef.current = robotSettings;
+  const robotControllerRef = useRef<PdTorqueController | null>(null);
+  const [robotTelemetry, setRobotTelemetry] = useState<RobotTwinTelemetry>({
+    activeDof: 44,
+    peakTorqueNm: 0,
+    peakJointId: '—',
+    rmsTrackingErrorDeg: 0,
+    totalPowerWatts: 0,
+    selfCollisionActive: false,
+    anySaturated: false,
+    anyLimitHit: false,
+  });
   const [bsPanelOpen, setBsPanelOpen] = useState<boolean>(false);
   const [topBlendshapes, setTopBlendshapes] = useState<
     Array<{ name: string; value: number }>
@@ -302,6 +334,9 @@ export default function Scene3D({
       scene,
       physicsWorld.world
     );
+    const robotController = new PdTorqueController();
+    robotControllerRef.current = robotController;
+    const robotModel = new RobotModelManager(scene);
     const handMapper = new HandWorkspaceMapper();
     const fusionEngine = new MultiCameraFusionEngine();
     const grabController = new GrabController();
@@ -814,6 +849,51 @@ export default function Scene3D({
       handModels.updateFrameState(nowMs, handModes);
       poseModel.updateVisibility(nowMs, showBodyPoseRef.current);
       faceModel.updateFrameState(nowMs, faceModeRef.current);
+
+      // Phase 16: 240 Hz Upper-Body Robot Digital Twin dynamics + mesh sync
+      const rMode = robotViewModeRef.current;
+      const showRobot = rMode === 'ROBOT_TWIN' || rMode === 'SIDE_BY_SIDE';
+      if (showRobot) {
+        robotController.kinematics.applyBoneProfile(
+          phase14SettingsRef.current?.boneProfile ?? null
+        );
+        const liveRobotFrame: FusedHandFrame | null =
+          fusedFrameRef?.current ??
+          (latestMappedHands.length > 0
+            ? {
+                timestamp: nowMs,
+                activeCameraCount: 1,
+                hands: latestMappedHands.map((mh) => ({
+                  handedness: mh.handedness,
+                  confidence: mh.score,
+                  contributingCameras: ['local'],
+                  pinchDistance: mh.metricPinchDistance,
+                  landmarks3D: mh.joints.map((p) => ({
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                  })),
+                })),
+              }
+            : null);
+        robotController.step(
+          liveRobotFrame,
+          nowMs,
+          dtSec,
+          robotSettingsRef.current
+        );
+        const baseX = rMode === 'SIDE_BY_SIDE' ? 0.58 : 0.0;
+        robotModel.syncFromController(
+          robotController,
+          true,
+          robotSettingsRef.current.showTargetGhost,
+          baseX,
+          0.62,
+          0.0
+        );
+      } else {
+        robotModel.syncFromController(robotController, false, false, 0, 0.62, 0);
+      }
       controls.update();
       renderer.render(scene, camera);
 
@@ -836,6 +916,9 @@ export default function Scene3D({
           strokeCount: airDrawing.getStrokeCount(),
           gravityEnabled: sandboxObjects.isGravityEnabled(),
         });
+        if (robotViewModeRef.current !== 'SANDBOX') {
+          setRobotTelemetry(robotController.getTelemetry());
+        }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
           const ranked = latestBlendshapesRef
@@ -869,6 +952,8 @@ export default function Scene3D({
       poseModel.dispose();
       faceModel.dispose();
       trackedPropsModel.dispose();
+      robotModel.dispose();
+      robotControllerRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       renderer.domElement.removeEventListener('auxclick', handlePreventBrowserAction);
@@ -930,8 +1015,28 @@ export default function Scene3D({
         telemetry={sandboxTelemetry}
       />
 
-      {/* Phase 15 Real Props & Colliders Pills (left side so it never overlaps SandboxToolbar) */}
-      <div className="pointer-events-auto absolute left-3 top-12 z-10 flex items-center gap-1.5 font-mono text-[9px]">
+      {/* Phase 15 Real Props & Colliders Pills + Phase 16 Workspace View Mode Switch */}
+      <div className="pointer-events-auto absolute left-3 top-12 z-10 flex flex-wrap items-center gap-1.5 font-mono text-[9px]">
+        <div className="flex items-center overflow-hidden rounded border border-zinc-700 bg-zinc-950/85 backdrop-blur">
+          {(['SANDBOX', 'ROBOT_TWIN', 'SIDE_BY_SIDE'] as const).map((vm) => (
+            <button
+              key={vm}
+              type="button"
+              onClick={() => setRobotViewMode(vm)}
+              className={`px-2 py-1 font-semibold transition-colors ${
+                robotViewMode === vm
+                  ? 'bg-cyan-500/25 text-cyan-300'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {vm === 'ROBOT_TWIN'
+                ? 'ROBOT TWIN'
+                : vm === 'SIDE_BY_SIDE'
+                  ? 'SIDE BY SIDE'
+                  : 'SANDBOX'}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           onClick={() => setShowRealProps((p) => !p)}
@@ -956,8 +1061,16 @@ export default function Scene3D({
         </button>
       </div>
 
-      {/* Right-Bottom Stacked Panels: Benchmark + FACE 52 BS (zero overlap) */}
+      {/* Right-Bottom Stacked Panels: Robot Twin (when active) + Benchmark + FACE 52 BS */}
       <div className="pointer-events-none absolute bottom-3 right-3 z-10 flex flex-col-reverse items-end gap-2">
+        {robotViewMode !== 'SANDBOX' && (
+          <RobotControlPanel
+            settings={robotSettings}
+            onUpdateSettings={setRobotSettings}
+            telemetry={robotTelemetry}
+            onResetStandby={() => robotControllerRef.current?.resetToStandby()}
+          />
+        )}
         {calibrationsRef && (
           <BenchmarkPanel
             suiteRef={benchmarkSuiteRef}
