@@ -962,16 +962,17 @@ export default function Scene3D({
         </button>
       </div>
 
-      {/* Phase 15 Benchmark & Deterministic Replay Panel */}
-      {calibrationsRef && (
-        <BenchmarkPanel
-          suiteRef={benchmarkSuiteRef}
-          calibrationsRef={calibrationsRef}
-        />
-      )}
+      {/* Right-Bottom Stacked Panels: Benchmark + FACE 52 BS (zero overlap) */}
+      <div className="pointer-events-none absolute bottom-3 right-3 z-10 flex flex-col-reverse items-end gap-2">
+        {calibrationsRef && (
+          <BenchmarkPanel
+            suiteRef={benchmarkSuiteRef}
+            calibrationsRef={calibrationsRef}
+          />
+        )}
 
-      {/* Phase 11 Face Mode Switch & Collapsible Blendshapes Live Meter */}
-      <div className="pointer-events-auto absolute bottom-12 right-3 z-10 w-60 rounded border border-zinc-800 bg-zinc-950/90 font-mono text-[10px] text-zinc-200 shadow-xl backdrop-blur">
+        {/* Phase 11 Face Mode Switch & Collapsible Blendshapes Live Meter */}
+        <div className="pointer-events-auto w-60 rounded border border-zinc-800 bg-zinc-950/90 font-mono text-[10px] text-zinc-200 shadow-xl backdrop-blur">
         <div className="flex items-center justify-between gap-1 border-b border-zinc-800 px-2.5 py-1.5">
           <button
             type="button"
@@ -1028,6 +1029,7 @@ export default function Scene3D({
             )}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

@@ -622,6 +622,7 @@ interface DisplayPeerEntry {
   pendingIce: RTCIceCandidateInit[];
   p2pHalfRttMs: number | null;
   pingTimerId: number | null;
+  clockTimerId: number | null;
 }
 
 export interface DisplayWebRtcReceiverCallbacks {
@@ -702,6 +703,7 @@ export class DisplayWebRtcReceiver {
       pendingIce: [...earlyQueued],
       p2pHalfRttMs: null,
       pingTimerId: null,
+      clockTimerId: null,
     };
 
     this.peers.set(fromSocketId, peerEntry);
@@ -763,16 +765,10 @@ export class DisplayWebRtcReceiver {
           sendPing,
           P2P_PING_INTERVAL_MS
         );
-        // Reuse clock ping inside a lightweight paired interval
-        const clockTimer = window.setInterval(
+        peerEntry.clockTimerId = window.setInterval(
           sendClockPing,
           CLOCK_PING_INTERVAL_MS
         );
-        const origClose = dc.onclose;
-        dc.onclose = (closeEv) => {
-          window.clearInterval(clockTimer);
-          origClose?.call(dc, closeEv);
-        };
       };
 
       dc.onmessage = (msgEv) => {
@@ -919,6 +915,10 @@ export class DisplayWebRtcReceiver {
     if (entry.pingTimerId !== null) {
       window.clearInterval(entry.pingTimerId);
       entry.pingTimerId = null;
+    }
+    if (entry.clockTimerId !== null) {
+      window.clearInterval(entry.clockTimerId);
+      entry.clockTimerId = null;
     }
 
     if (entry.dc) {

@@ -270,6 +270,7 @@ export default function DetectorWorkspace({
     message: null,
     lastInferenceMs: 0,
   });
+  const lastObjInferMsRef = useRef<number>(0);
   const objFileInputRef = useRef<HTMLInputElement>(null);
   const [lensViewCount, setLensViewCount] = useState(0);
   const [lensStatus, setLensStatus] = useState<string | null>(null);
@@ -824,7 +825,8 @@ export default function DetectorWorkspace({
               packet.objects = objs;
             }
             const nextObjSt = objectTrackerRef.current.getStatus();
-            if (nextObjSt.lastInferenceMs !== objStatus.lastInferenceMs) {
+            if (nextObjSt.lastInferenceMs !== lastObjInferMsRef.current) {
+              lastObjInferMsRef.current = nextObjSt.lastInferenceMs;
               setObjStatus(nextObjSt);
             }
           }

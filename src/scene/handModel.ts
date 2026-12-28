@@ -348,7 +348,7 @@ export class HandModelManager {
       const indexTip = hand.joints[8];
       rig.pinchMidpointMesh.position.copy(hand.pinchMidpoint);
 
-      const showReticle = hand.metricPinchDistance < 0.095;
+      const showReticle = hand.metricPinchDistance < 0.07;
       rig.pinchMidpointMesh.visible = showReticle;
 
       this.tmpDir.subVectors(indexTip, thumbTip);

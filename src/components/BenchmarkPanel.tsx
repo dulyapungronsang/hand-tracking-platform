@@ -136,7 +136,7 @@ export default function BenchmarkPanel({
   };
 
   return (
-    <div className="pointer-events-auto absolute bottom-3 right-3 z-10 w-80 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur">
+    <div className="pointer-events-auto w-80 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur">
       <button
         type="button"
         onClick={() => setOpen((p) => !p)}
