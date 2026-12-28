@@ -74,6 +74,14 @@ import { handFrameStream, HandTracker } from './vision/handTracker';
 import { HolisticTracker } from './vision/holisticTracker';
 import type { FusedHandFrame } from './vision/multiCameraFusion';
 import { PoseTracker } from './vision/poseTracker';
+import {
+  PRESET_BY_ID,
+  isWizardDismissed,
+  loadSavedPresetId,
+  savePresetId,
+  setWizardDismissed,
+  type PresetId,
+} from './config/workstationPresets';
 
 const AUTH_STORAGE_KEY = 'ht_phase3_auth';
 const GROUP_CODE_STORAGE_KEY = 'ht_phase3_group_code';
@@ -292,6 +300,18 @@ function TrackingWorkspace({
   const [triangulationEnabled, setTriangulationEnabled] = useState(true);
   const [ikEnabled, setIkEnabled] = useState(true);
   const [undistortEnabled, setUndistortEnabled] = useState(true);
+  // Phase 22 Presets & 60s Setup Wizard state
+  const [activePresetId, setActivePresetId] = useState<PresetId>(() =>
+    loadSavedPresetId()
+  );
+  const [presetApplySignal, setPresetApplySignal] = useState<{
+    seq: number;
+    presetId: PresetId;
+  } | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardDismissedState, setWizardDismissedState] = useState<boolean>(() =>
+    isWizardDismissed()
+  );
   const [phase13Settings, setPhase13Settings] = useState<Phase13SyncSettings>({
     temporalSyncEnabled: true,
     epipolarFilterEnabled: true,
@@ -1222,6 +1242,7 @@ function TrackingWorkspace({
       smoothingEnabled={smoothingEnabled}
       resetSignal={resetSignal}
       onGrabStateChange={setGrabState}
+      presetApplySignal={presetApplySignal}
       workstationConfig={{
         groupCode,
         isSoloMode,
@@ -1233,6 +1254,71 @@ function TrackingWorkspace({
         onLeaveOrSwitchMode: onLeaveOrSwitchMode ?? (() => {}),
         topBanner,
         camerasInspector,
+        activePresetId,
+        onSelectPreset: (presetId) => {
+          const cfg = PRESET_BY_ID[presetId].config;
+          setActivePresetId(presetId);
+          savePresetId(presetId);
+          setLocalTrackingMode(cfg.trackingMode);
+          setUndistortEnabled(cfg.undistortEnabled);
+          setIkEnabled(cfg.handIKEnabled);
+          setPhase13Settings((prev) => ({
+            ...prev,
+            temporalSyncEnabled: cfg.temporalSyncEnabled,
+            epipolarFilterEnabled: cfg.epipolarEnabled,
+            filterMode: cfg.filterMode,
+          }));
+          setPhase14Settings((prev) => ({
+            ...prev,
+            wholeBodyIKEnabled: cfg.wholeBodyIKEnabled,
+            groundingMode: cfg.groundingMode,
+          }));
+          setPresetApplySignal((prev) => ({
+            seq: (prev?.seq ?? 0) + 1,
+            presetId,
+          }));
+        },
+        appPresetSlice: {
+          trackingMode: localTrackingMode,
+          undistortEnabled,
+          temporalSyncEnabled: phase13Settings.temporalSyncEnabled,
+          epipolarEnabled: phase13Settings.epipolarFilterEnabled,
+          filterMode: phase13Settings.filterMode,
+          handIKEnabled: ikEnabled,
+          wholeBodyIKEnabled: phase14Settings.wholeBodyIKEnabled,
+          groundingMode:
+            phase14Settings.groundingMode === 'OFF' ? 'OFF' : 'FOOT_LOCK',
+        },
+        wizardReady:
+          streams.length >= 2 &&
+          calibrations.size > 0 &&
+          phase14Settings.boneProfile.sampleCount > 0,
+        wizardOpen,
+        onOpenWizard: () => setWizardOpen(true),
+        onCloseWizard: () => setWizardOpen(false),
+        showFirstRunBanner: calibrations.size === 0 && !wizardDismissedState,
+        onDismissFirstRunBanner: () => {
+          setWizardDismissedState(true);
+          setWizardDismissed(true);
+        },
+        streams,
+        calibrations,
+        onTriggerArUcoScan: () => onTriggerGroupMarkerScan?.(0.1, 2000),
+        onTriggerCharucoBaScan: () =>
+          onTriggerGroupCharucoBaScan?.(0.035, 0.026, 4000),
+        boneProfile: phase14Settings.boneProfile,
+        boneCaptureStatus,
+        onStartTPoseCapture: () => {
+          boneCalibratorRef.current.startCapture(performance.now());
+          setBoneCaptureStatus(
+            boneCalibratorRef.current.getStatus(performance.now())
+          );
+        },
+        onResetBoneProfile: () => {
+          const def = boneCalibratorRef.current.resetProfile();
+          setPhase14Settings((prev) => ({ ...prev, boneProfile: def }));
+          setBoneCaptureStatus(null);
+        },
         sharedRoomInspector: sharedRoomProps ? (
           <SharedRoomPanel
             embedded

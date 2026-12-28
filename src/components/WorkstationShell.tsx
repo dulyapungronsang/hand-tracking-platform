@@ -42,6 +42,11 @@ export interface WorkstationShellProps {
 
   /** Optional insecure-context banner above Zone A */
   topBanner?: ReactNode;
+
+  /** Phase 22 Preset Selector, Setup Wizard Trigger & First-Run Banner */
+  presetSlot?: ReactNode;
+  wizardButtonSlot?: ReactNode;
+  viewportBanner?: ReactNode;
 }
 
 const RAIL_TABS: ReadonlyArray<{
@@ -120,6 +125,9 @@ export default function WorkstationShell({
   inspectorContent,
   dockContent,
   topBanner,
+  presetSlot,
+  wizardButtonSlot,
+  viewportBanner,
 }: WorkstationShellProps) {
   const [layout, setLayout] = useState<WorkstationLayoutState>(() =>
     loadWorkstationLayout()
@@ -286,8 +294,10 @@ export default function WorkstationShell({
           ))}
         </div>
 
-        {/* Right: Local Cam + Telemetry Dock + Persistent Safety Cluster */}
+        {/* Right: Presets + Setup Wizard + Local Cam + Telemetry Dock + Safety Cluster */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {presetSlot}
+          {wizardButtonSlot}
           <button
             type="button"
             onClick={onToggleLocalCam}
@@ -361,6 +371,13 @@ export default function WorkstationShell({
           {/* Zone B — Primary 3D Viewport (NEVER unmounts) */}
           <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
             {viewport}
+
+            {/* Non-blocking First-Run Banner at top of Zone B */}
+            {viewportBanner && (
+              <div className="pointer-events-auto absolute left-1/2 top-3 z-20 -translate-x-1/2">
+                {viewportBanner}
+              </div>
+            )}
 
             {/* Context-Aware Floating Mini-Toolbar (top-left) */}
             {viewportToolbar && (

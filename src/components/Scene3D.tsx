@@ -45,6 +45,14 @@ import BiomechanicsTelemetryPanel, {
   BiomechanicsSparklineGrid,
 } from './BiomechanicsTelemetryPanel';
 import WorkstationShell from './WorkstationShell';
+import {
+  PRESET_BY_ID,
+  evaluatePresetDiff,
+  type PresetId,
+  type WorkstationPresetConfig,
+} from '../config/workstationPresets';
+import PresetSelector from './PresetSelector';
+import SetupWizardModal from './SetupWizardModal';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -129,6 +137,7 @@ export interface Scene3DProps {
   resetSignal: number;
   onGrabStateChange?: (state: GrabState) => void;
   workstationConfig?: WorkstationShellConfig;
+  presetApplySignal?: { seq: number; presetId: PresetId } | null;
 }
 
 export interface WorkstationShellConfig {
@@ -145,6 +154,24 @@ export interface WorkstationShellConfig {
   sharedRoomInspector?: React.ReactNode;
   viewportOverlay?: React.ReactNode;
   pipSlot?: React.ReactNode;
+  /** Phase 22 Preset & Setup Wizard bridge */
+  activePresetId?: PresetId;
+  onSelectPreset?: (presetId: PresetId) => void;
+  appPresetSlice?: Partial<WorkstationPresetConfig>;
+  wizardReady?: boolean;
+  wizardOpen?: boolean;
+  onOpenWizard?: () => void;
+  onCloseWizard?: () => void;
+  showFirstRunBanner?: boolean;
+  onDismissFirstRunBanner?: () => void;
+  streams?: CameraStreamEntry[];
+  calibrations?: Map<string, CameraCalibration>;
+  onTriggerArUcoScan?: () => void;
+  onTriggerCharucoBaScan?: () => void;
+  boneProfile?: BodyBoneProfile;
+  boneCaptureStatus?: import('../vision/boneCalibration').BoneCaptureStatus | null;
+  onStartTPoseCapture?: () => void;
+  onResetBoneProfile?: () => void;
 }
 
 interface ImperativeSandboxActions {
@@ -183,6 +210,7 @@ export default function Scene3D({
   resetSignal,
   onGrabStateChange,
   workstationConfig,
+  presetApplySignal,
 }: Scene3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -1187,6 +1215,28 @@ export default function Scene3D({
     actionsRef.current?.resetScene();
   }, [resetSignal]);
 
+  // Phase 22: Apply scene-side portion of preset atomically (never auto-arms HIL!)
+  useEffect(() => {
+    if (!presetApplySignal) return;
+    const cfg = PRESET_BY_ID[presetApplySignal.presetId].config;
+    setRobotViewMode(cfg.viewMode);
+    setInteractionMode(cfg.sandboxMode);
+    setFaceMode(cfg.streamFaceMesh478 ? 'BOTH' : 'HEAD');
+    setMuscleSettings((prev) => ({ ...prev, driveMode: cfg.driveMode }));
+    setTactileSettings((prev) => ({
+      ...prev,
+      complianceMode: cfg.complianceMode,
+    }));
+    setNeuromotorSettings((prev) => ({
+      ...prev,
+      coContractionMode: cfg.coContractionMode,
+      fatigueEnabled: cfg.fatigueEnabled,
+      fatigueRate: cfg.fatigueRate,
+      reflexEnabled: cfg.reflexEnabled,
+      gazeMode: cfg.gazeMode,
+    }));
+  }, [presetApplySignal]);
+
   const handleBrushColor = useCallback((color: string) => {
     setBrushColorState(color);
     actionsRef.current?.setBrushColor(color);
@@ -1421,7 +1471,31 @@ export default function Scene3D({
       }
     };
 
+    const activePresetId = workstationConfig.activePresetId ?? 'QUICK_DEMO';
+    const currentCombinedConfig: WorkstationPresetConfig = {
+      ...PRESET_BY_ID[activePresetId].config,
+      ...workstationConfig.appPresetSlice,
+      viewMode: robotViewMode,
+      sandboxMode: interactionMode,
+      streamFaceMesh478: faceMode === 'MESH_478' || faceMode === 'BOTH',
+      driveMode: muscleSettings.driveMode,
+      complianceMode: tactileSettings.complianceMode,
+      coContractionMode: neuromotorSettings.coContractionMode,
+      fatigueEnabled: neuromotorSettings.fatigueEnabled,
+      fatigueRate: neuromotorSettings.fatigueRate,
+      reflexEnabled: neuromotorSettings.reflexEnabled,
+      gazeMode: neuromotorSettings.gazeMode,
+    };
+    const presetDiff = evaluatePresetDiff(
+      currentCombinedConfig,
+      activePresetId
+    );
+    const hardwareArmed =
+      hardwareSnapshot.state === 'ARMED' ||
+      hardwareSnapshot.state === 'SOFT_START';
+
     return (
+      <>
       <WorkstationShell
         groupCode={workstationConfig.groupCode}
         isSoloMode={workstationConfig.isSoloMode}
@@ -1432,6 +1506,62 @@ export default function Scene3D({
         onToggleLocalCam={workstationConfig.onToggleLocalCam}
         onLeaveOrSwitchMode={workstationConfig.onLeaveOrSwitchMode}
         topBanner={workstationConfig.topBanner}
+        presetSlot={
+          workstationConfig.onSelectPreset ? (
+            <PresetSelector
+              activePresetId={activePresetId}
+              isCustom={presetDiff.isCustom}
+              diffCount={presetDiff.diffCount}
+              onSelectPreset={workstationConfig.onSelectPreset}
+            />
+          ) : undefined
+        }
+        wizardButtonSlot={
+          workstationConfig.onOpenWizard ? (
+            <button
+              type="button"
+              onClick={workstationConfig.onOpenWizard}
+              className="hud-btn h-7 gap-1.5 px-2 text-[9px] uppercase tracking-wider"
+              title="Open 60-Second Guided Setup Wizard"
+            >
+              <span
+                className="inline-block h-1.5 w-1.5 rounded-full"
+                style={{
+                  backgroundColor: workstationConfig.wizardReady
+                    ? 'var(--sig-nominal)'
+                    : 'var(--sig-caution)',
+                }}
+              />
+              Setup Wizard
+            </button>
+          ) : undefined
+        }
+        viewportBanner={
+          workstationConfig.showFirstRunBanner &&
+          workstationConfig.onOpenWizard ? (
+            <div className="hud-overlay flex items-center gap-2.5 px-3 py-1.5 font-mono text-[10px]">
+              <span style={{ color: 'var(--sig-caution)' }}>●</span>
+              <span className="text-[var(--ink-primary)]">
+                Uncalibrated workspace — Run 60s Guided Setup
+              </span>
+              <button
+                type="button"
+                onClick={workstationConfig.onOpenWizard}
+                className="hud-btn hud-btn-active py-0.5 text-[9px]"
+              >
+                Start Setup
+              </button>
+              <button
+                type="button"
+                onClick={workstationConfig.onDismissFirstRunBanner}
+                className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                title="Dismiss"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : undefined
+        }
         viewMode={robotViewMode}
         onChangeViewMode={setRobotViewMode}
         hardwareState={hardwareSnapshot.state}
@@ -1535,6 +1665,32 @@ export default function Scene3D({
           ),
         }}
       />
+      {workstationConfig.onCloseWizard &&
+        workstationConfig.onSelectPreset &&
+        workstationConfig.boneProfile && (
+          <SetupWizardModal
+            open={Boolean(workstationConfig.wizardOpen)}
+            onClose={workstationConfig.onCloseWizard}
+            hardwareArmed={hardwareArmed}
+            streams={workstationConfig.streams ?? []}
+            localCamActive={workstationConfig.localCamActive}
+            onEnableLocalCam={workstationConfig.onToggleLocalCam}
+            calibrations={workstationConfig.calibrations ?? new Map()}
+            onTriggerArUcoScan={() => workstationConfig.onTriggerArUcoScan?.()}
+            onTriggerCharucoBaScan={() =>
+              workstationConfig.onTriggerCharucoBaScan?.()
+            }
+            boneProfile={workstationConfig.boneProfile}
+            boneCaptureStatus={workstationConfig.boneCaptureStatus ?? null}
+            onStartTPoseCapture={() =>
+              workstationConfig.onStartTPoseCapture?.()
+            }
+            onResetBoneProfile={() => workstationConfig.onResetBoneProfile?.()}
+            activePresetId={activePresetId}
+            onLaunchPreset={workstationConfig.onSelectPreset}
+          />
+        )}
+      </>
     );
   }
 
