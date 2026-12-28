@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { GraspObjectSpec, GraspObjectState } from '../types/tactile';
 import type { TrackedObject3D } from '../vision/objectFusion';
 
-export const ROBOT_TABLE_Y = 0.58;
+export const ROBOT_TABLE_Y = 0.67;
 export const ROBOT_TABLE_CENTER_Z = 0.42;
 
 export const DEFAULT_GRASP_OBJECT_SPECS: readonly GraspObjectSpec[] = [

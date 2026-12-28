@@ -5,8 +5,11 @@
  */
 
 export const KALMAN_GATE_THRESHOLD = 16.0;
-export const KALMAN_OCCLUSION_PREDICT_MAX_MS = 150;
-export const KALMAN_RESET_AFTER_MS = 250;
+export const KALMAN_OCCLUSION_PREDICT_MAX_MS = 120;
+export const KALMAN_RESET_AFTER_MS = 120;
+const KALMAN_MAX_JUMP_M = 0.22;
+const KALMAN_MAX_VEL_MPS = 2.5;
+const KALMAN_MAX_ACC_MPS2 = 12.0;
 
 export interface KalmanUpdateMeta {
   confidence: number; // [0..1]
@@ -77,11 +80,13 @@ class AxisKalmanBank {
 
     if (
       this.initialized[idx] === 0 ||
-      nowMs - this.lastSeenMs[idx] > KALMAN_RESET_AFTER_MS
+      !Number.isFinite(measurement) ||
+      nowMs - this.lastSeenMs[idx] > KALMAN_RESET_AFTER_MS ||
+      Math.abs(measurement - this.x[s]) > KALMAN_MAX_JUMP_M
     ) {
       this.initialized[idx] = 1;
       this.lastSeenMs[idx] = nowMs;
-      this.x[s] = measurement;
+      this.x[s] = Number.isFinite(measurement) ? measurement : 0;
       this.x[s + 1] = 0;
       this.x[s + 2] = 0;
       this.P[c] = Math.max(1e-4, baseR);
@@ -90,11 +95,11 @@ class AxisKalmanBank {
       this.P[c + 3] = 1.0;
       this.P[c + 4] = 0;
       this.P[c + 5] = 4.0;
-      return { value: measurement, gated: false };
+      return { value: this.x[s], gated: false };
     }
 
     const dtMs = nowMs - this.lastSeenMs[idx];
-    const dt = dtMs > 0 ? Math.min(0.1, dtMs * 0.001) : 1 / 60;
+    const dt = dtMs > 0 ? Math.min(0.05, Math.max(0.001, dtMs * 0.001)) : 1 / 60;
     const dt2 = dt * dt;
     const dt3 = dt2 * dt;
     const dt4 = dt2 * dt2;
@@ -161,8 +166,10 @@ class AxisKalmanBank {
     const k2 = np02 * invS;
 
     this.x[s] = pPred + k0 * innov;
-    this.x[s + 1] = vPred + k1 * innov;
-    this.x[s + 2] = aPred + k2 * innov;
+    const rawV = vPred + k1 * innov;
+    const rawA = aPred + k2 * innov;
+    this.x[s + 1] = Math.max(-KALMAN_MAX_VEL_MPS, Math.min(KALMAN_MAX_VEL_MPS, rawV));
+    this.x[s + 2] = Math.max(-KALMAN_MAX_ACC_MPS2, Math.min(KALMAN_MAX_ACC_MPS2, rawA));
 
     this.P[c] = Math.min(1.0, Math.max(1e-6, (1 - k0) * np00));
     this.P[c + 1] = (1 - k0) * np01;

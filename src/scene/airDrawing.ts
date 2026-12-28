@@ -57,7 +57,7 @@ export interface AirDrawingCallbacks {
 }
 
 export class AirDrawingEngine {
-  private readonly rootGroup: THREE.Group;
+  public readonly rootGroup: THREE.Group;
   private readonly strokesGroup: THREE.Group;
   private readonly strokes: ActiveStrokeRecord[] = [];
   private readonly strokesById = new Map<string, ActiveStrokeRecord>();

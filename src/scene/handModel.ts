@@ -32,7 +32,9 @@ interface DebugGhostRig {
   pointMat: THREE.PointsMaterial;
 }
 
-const HAND_HIDE_TIMEOUT_MS = 400;
+const HAND_HIDE_TIMEOUT_MS = 150;
+const MIN_HAND_BONE_M = 0.004;
+const MAX_HAND_BONE_M = 0.14;
 const FINGERTIP_SET = new Set([4, 8, 12, 16, 20]);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -376,7 +378,7 @@ export class HandModelManager {
         this.tmpDir.subVectors(endPt, startPt);
         const len = this.tmpDir.length();
 
-        if (len < 1e-5) {
+        if (!Number.isFinite(len) || len < MIN_HAND_BONE_M || len > MAX_HAND_BONE_M) {
           boneMesh.visible = false;
           continue;
         }

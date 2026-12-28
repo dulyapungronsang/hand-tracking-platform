@@ -1658,6 +1658,34 @@ export class MultiCameraFusionEngine {
         .add(slot.handoffOffsets[j]);
     }
 
+    // Emergency Stability Guard: reject any corrupted hand (NaN, >0.28m span from wrist #0)
+    const w0 = slot.smoothedJoints[0];
+    let handValid =
+      Number.isFinite(w0.x) && Number.isFinite(w0.y) && Number.isFinite(w0.z);
+    if (handValid) {
+      for (let j = 1; j < 21; j++) {
+        const pt = slot.smoothedJoints[j];
+        if (
+          !Number.isFinite(pt.x) ||
+          !Number.isFinite(pt.y) ||
+          !Number.isFinite(pt.z)
+        ) {
+          handValid = false;
+          break;
+        }
+        const dx = pt.x - w0.x;
+        const dy = pt.y - w0.y;
+        const dz = pt.z - w0.z;
+        if (dx * dx + dy * dy + dz * dz > 0.28 * 0.28) {
+          handValid = false;
+          break;
+        }
+      }
+    }
+    if (!handValid) {
+      return null;
+    }
+
     const blendedConfidence = weightedScoreSum * invWeight;
     slot.prevCameraSignature = signature;
     slot.lastValidSeenMs = nowMs;

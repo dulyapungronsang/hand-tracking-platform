@@ -298,7 +298,7 @@ function TrackingWorkspace({
   );
   const [debugCalibrationOverlay, setDebugCalibrationOverlay] = useState(false);
   const [triangulationEnabled, setTriangulationEnabled] = useState(true);
-  const [ikEnabled, setIkEnabled] = useState(true);
+  const [ikEnabled, setIkEnabled] = useState(false);
   const [undistortEnabled, setUndistortEnabled] = useState(true);
   // Phase 22 Presets & 60s Setup Wizard state
   const [activePresetId, setActivePresetId] = useState<PresetId>(() =>
@@ -315,7 +315,7 @@ function TrackingWorkspace({
   const [phase13Settings, setPhase13Settings] = useState<Phase13SyncSettings>({
     temporalSyncEnabled: true,
     epipolarFilterEnabled: true,
-    filterMode: 'KALMAN_3D',
+    filterMode: 'ONE_EURO',
     syncDelayMode: 'AUTO',
     syncDelayManualMs: 30,
     epipolarThresholdPx: 15,

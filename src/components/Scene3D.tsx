@@ -292,7 +292,7 @@ export default function Scene3D({
     kdScale: 1.0,
     gravityCompEnabled: true,
     selfCollisionEnabled: true,
-    showTargetGhost: true,
+    showTargetGhost: false,
   });
   const robotSettingsRef = useRef<RobotControlSettings>(robotSettings);
   robotSettingsRef.current = robotSettings;
@@ -1091,9 +1091,20 @@ export default function Scene3D({
       poseModel.updateVisibility(nowMs, showBodyPoseRef.current);
       faceModel.updateFrameState(nowMs, faceModeRef.current);
 
-      // Phase 16: 240 Hz Upper-Body Robot Digital Twin dynamics + mesh sync
+      // Phase 16: 240 Hz Upper-Body Robot Digital Twin dynamics + strict scene separation
       const rMode = robotViewModeRef.current;
       const showRobot = rMode === 'ROBOT_TWIN' || rMode === 'SIDE_BY_SIDE';
+      const showSandbox = rMode === 'SANDBOX' || rMode === 'SIDE_BY_SIDE';
+      const zbNow = zenBackdropRef.current;
+      const allowGrid = !zenHideGridRef.current && zbNow !== 'CHROMA_GREEN';
+
+      // Strict visual isolation: SANDBOX (0), ROBOT_TWIN (0), SIDE_BY_SIDE (-0.90 / +0.90)
+      const sandboxOffsetX = rMode === 'SIDE_BY_SIDE' ? -0.9 : 0.0;
+      physicsWorld.rootGroup.position.x = sandboxOffsetX;
+      airDrawing.rootGroup.visible = showSandbox;
+      airDrawing.rootGroup.position.x = sandboxOffsetX;
+      physicsWorld.rootGroup.visible = showSandbox && allowGrid;
+
       if (showRobot) {
         robotController.kinematics.applyBoneProfile(
           phase14SettingsRef.current?.boneProfile ?? null
@@ -1117,7 +1128,7 @@ export default function Scene3D({
                 })),
               }
             : null);
-        const baseX = rMode === 'SIDE_BY_SIDE' ? 0.58 : 0.0;
+        const baseX = rMode === 'SIDE_BY_SIDE' ? 0.9 : 0.0;
         robotController.step(
           liveRobotFrame,
           nowMs,
@@ -1275,8 +1286,9 @@ export default function Scene3D({
         if (scene.background !== defaultBgColor) scene.background = defaultBgColor;
         if (scene.fog !== defaultFog) scene.fog = defaultFog;
       }
+      // Keep floor visibility strictly honoring both Zen chroma-key and Robot/Sandbox separation
       physicsWorld.rootGroup.visible =
-        !zenHideGridRef.current && zb !== 'CHROMA_GREEN';
+        showSandbox && !zenHideGridRef.current && zb !== 'CHROMA_GREEN';
 
       // Phase 25: 1 Hz System Health Doctor evaluation (zero per-frame React churn)
       if (nowMs - lastHealthEvalMsRef.current >= 1000) {
