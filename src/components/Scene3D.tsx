@@ -17,10 +17,15 @@ import { TrackedObjectsModelManager } from '../scene/trackedObjectsModel';
 import { PdTorqueController } from '../robot/pdTorqueController';
 import { RobotModelManager } from '../robot/robotModel';
 import { MuscleModelManager } from '../robot/muscleModel';
+import { TactileVisualsManager } from '../robot/tactileVisuals';
 import type {
   MuscleControlSettings,
   MusculoskeletalTelemetry,
 } from '../types/muscles';
+import type {
+  TactileControlSettings,
+  TactileGraspTelemetry,
+} from '../types/tactile';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -208,6 +213,26 @@ export default function Scene3D({
       torqueResidualRmsNm: 0,
       topMuscles: [],
     });
+  // Phase 18 Tactile Grasp settings & throttled telemetry
+  const [tactileSettings, setTactileSettings] = useState<TactileControlSettings>({
+    complianceMode: 'ADAPTIVE_COMPLIANCE',
+    frictionMuScale: 1.0,
+    complianceSoftness: 1.0,
+    showFingerTendons: true,
+    showContactForces: false,
+    syncRealProp: false,
+  });
+  const tactileSettingsRef = useRef<TactileControlSettings>(tactileSettings);
+  tactileSettingsRef.current = tactileSettings;
+  const [tactileTelemetry, setTactileTelemetry] =
+    useState<TactileGraspTelemetry>({
+      totalGripForceN: 0,
+      activeSlipCount: 0,
+      complianceMode: 'ADAPTIVE_COMPLIANCE',
+      fragileCupCrushed: false,
+      taxels: [],
+      objects: [],
+    });
   const [bsPanelOpen, setBsPanelOpen] = useState<boolean>(false);
   const [topBlendshapes, setTopBlendshapes] = useState<
     Array<{ name: string; value: number }>
@@ -363,6 +388,10 @@ export default function Scene3D({
     robotControllerRef.current = robotController;
     const robotModel = new RobotModelManager(scene);
     const muscleModel = new MuscleModelManager(scene);
+    const tactileVisuals = new TactileVisualsManager(
+      scene,
+      robotController.tactileGrasp
+    );
     const handMapper = new HandWorkspaceMapper();
     const fusionEngine = new MultiCameraFusionEngine();
     const grabController = new GrabController();
@@ -902,14 +931,16 @@ export default function Scene3D({
                 })),
               }
             : null);
+        const baseX = rMode === 'SIDE_BY_SIDE' ? 0.58 : 0.0;
         robotController.step(
           liveRobotFrame,
           nowMs,
           dtSec,
           robotSettingsRef.current,
-          muscleSettingsRef.current
+          muscleSettingsRef.current,
+          tactileSettingsRef.current,
+          baseX
         );
-        const baseX = rMode === 'SIDE_BY_SIDE' ? 0.58 : 0.0;
         robotModel.setXRayChassis(muscleSettingsRef.current.xrayChassis);
         robotModel.syncFromController(
           robotController,
@@ -925,6 +956,15 @@ export default function Scene3D({
           muscleSettingsRef.current.showMuscles,
           muscleSettingsRef.current.showPulleys
         );
+        tactileVisuals.sync(
+          robotController.tactileGrasp,
+          robotController.fingerTendons,
+          true,
+          tactileSettingsRef.current.showFingerTendons,
+          tactileSettingsRef.current.showContactForces,
+          baseX,
+          robotController.kinematics.linkWorldMatrices
+        );
       } else {
         robotModel.syncFromController(robotController, false, false, 0, 0.62, 0);
         muscleModel.sync(
@@ -932,6 +972,15 @@ export default function Scene3D({
           robotController.muscleSolver,
           false,
           false
+        );
+        tactileVisuals.sync(
+          robotController.tactileGrasp,
+          robotController.fingerTendons,
+          false,
+          false,
+          false,
+          0,
+          robotController.kinematics.linkWorldMatrices
         );
       }
       controls.update();
@@ -959,6 +1008,7 @@ export default function Scene3D({
         if (robotViewModeRef.current !== 'SANDBOX') {
           setRobotTelemetry(robotController.getTelemetry());
           setMuscleTelemetry(robotController.getMuscleTelemetry());
+          setTactileTelemetry(robotController.getTactileTelemetry());
         }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
@@ -995,6 +1045,7 @@ export default function Scene3D({
       trackedPropsModel.dispose();
       robotModel.dispose();
       muscleModel.dispose();
+      tactileVisuals.dispose();
       robotControllerRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
@@ -1113,6 +1164,14 @@ export default function Scene3D({
             muscleSettings={muscleSettings}
             onUpdateMuscleSettings={setMuscleSettings}
             muscleTelemetry={muscleTelemetry}
+            tactileSettings={tactileSettings}
+            onUpdateTactileSettings={setTactileSettings}
+            tactileTelemetry={tactileTelemetry}
+            onResetTableObjects={() =>
+              robotControllerRef.current?.resetTableObjects(
+                robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0
+              )
+            }
             onResetStandby={() => robotControllerRef.current?.resetToStandby()}
           />
         )}

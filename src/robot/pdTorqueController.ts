@@ -18,6 +18,14 @@ import {
   CORE_TENDON_JOINT_INDEX,
   TendonRouter,
 } from './tendonRouting';
+import type {
+  TactileControlSettings,
+  TactileGraspSnapshot,
+  TactileGraspTelemetry,
+} from '../types/tactile';
+import { FingerTendonActuator } from './fingerTendons';
+import { syncRealPropToObject } from './graspObjects';
+import { TactileGraspSolver } from './tactileGrasp';
 import {
   extractUpperBodyTargets,
   RobotKinematicsTree,
@@ -38,6 +46,8 @@ export class PdTorqueController {
   public readonly kinematics = new RobotKinematicsTree();
   public readonly tendonRouter = new TendonRouter();
   public readonly muscleSolver = new MuscleTensionSolver();
+  public readonly fingerTendons = new FingerTendonActuator();
+  public readonly tactileGrasp = new TactileGraspSolver();
   private readonly desiredCoreTorques = new Float32Array(
     CORE_TENDON_JOINT_IDS.length
   );
@@ -123,9 +133,19 @@ export class PdTorqueController {
     nowMs: number,
     frameDtSec: number,
     settings: RobotControlSettings,
-    muscleSettings?: MuscleControlSettings
+    muscleSettings?: MuscleControlSettings,
+    tactileSettings?: TactileControlSettings,
+    robotBaseX = 0
   ): RobotTwinTelemetry {
     extractUpperBodyTargets(frame, this.qTarget, this.lastSeenRef, nowMs);
+
+    if (tactileSettings?.syncRealProp && frame?.trackedObjects3D?.[0]) {
+      syncRealPropToObject(
+        this.tactileGrasp.objects,
+        frame.trackedObjects3D[0],
+        robotBaseX
+      );
+    }
 
     const clampedDt = Math.min(1 / 30, Math.max(0.001, frameDtSec));
     const subDt = Math.min(FIXED_SUBSTEP_DT, clampedDt / SUBSTEPS_PER_TICK);
@@ -250,6 +270,23 @@ export class PdTorqueController {
         }
       }
 
+      // Phase 18: 240 Hz compliant fingertip/palm contact + slip + reaction torques
+      if (tactileSettings) {
+        this.tactileGrasp.step(
+          this.kinematics,
+          subDt,
+          tactileSettings,
+          robotBaseX
+        );
+        this.fingerTendons.solveAndApply(
+          this.q,
+          this.torqueCmd,
+          this.tactileGrasp.reactionTorques,
+          this.tactileGrasp.slipBoostFactor,
+          useTendons
+        );
+      }
+
       // Semi-implicit Euler integration using realized (tendon or PD) torque
       for (let i = 0; i < n; i++) {
         const spec = UPPER_BODY_JOINTS[i];
@@ -347,6 +384,18 @@ export class PdTorqueController {
     driveMode: MuscleControlSettings['driveMode']
   ): MusculoskeletalSnapshot {
     return this.muscleSolver.getSnapshot(nowMs, driveMode);
+  }
+
+  public getTactileTelemetry(): TactileGraspTelemetry {
+    return this.tactileGrasp.getTelemetry();
+  }
+
+  public getTactileSnapshot(nowMs: number): TactileGraspSnapshot {
+    return this.tactileGrasp.getSnapshot(nowMs, this.fingerTendons);
+  }
+
+  public resetTableObjects(baseX = 0): void {
+    this.tactileGrasp.resetObjects(baseX);
   }
 
   /**
