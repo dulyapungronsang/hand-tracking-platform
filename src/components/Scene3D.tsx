@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import {
   THREEJS_XBOT_URL,
   type GlbLoadStatus,
+  type HumanoidDriveStatus,
   type HumanoidFramingMode,
 } from '../robot/glbHumanoidModel';
 import type { SharedRoomBridge } from '../hooks/useSharedRoom';
@@ -194,6 +195,7 @@ export interface WorkstationShellConfig {
   onEnableTemporalSync?: () => void;
   onSwitchKalman3D?: () => void;
   onOpenCalibrationStep?: () => void;
+  onEnsureFullBodyTracking?: () => void;
   filterMode?: import('../types/stream').FilterMode;
 }
 
@@ -317,10 +319,28 @@ export default function Scene3D({
   const testWaveEnabledRef = useRef(testWaveEnabled);
   testWaveEnabledRef.current = testWaveEnabled;
   const [glbMirrorMode, setGlbMirrorMode] = useState(true);
-  const [robotInputSource, setRobotInputSource] = useState<
-    'WAVE' | 'POSE+HANDS' | 'HANDS_ONLY' | 'NO_INPUT'
-  >('NO_INPUT');
-  const robotInputSourceRef = useRef(robotInputSource);
+  const [robotDiag, setRobotDiag] = useState<{
+    posePts: number;
+    handCount: number;
+    drive: HumanoidDriveStatus;
+  }>({
+    posePts: 0,
+    handCount: 0,
+    drive: 'STANDBY',
+  });
+  const robotDiagRef = useRef(robotDiag);
+  const onEnsureFullBodyTrackingRef = useRef(
+    workstationConfig?.onEnsureFullBodyTracking
+  );
+  onEnsureFullBodyTrackingRef.current =
+    workstationConfig?.onEnsureFullBodyTracking;
+
+  // Auto-ensure full upper-body Holistic/Pose tracking when entering Robot Twin / Side-by-Side
+  useEffect(() => {
+    if (robotViewMode === 'ROBOT_TWIN' || robotViewMode === 'SIDE_BY_SIDE') {
+      onEnsureFullBodyTrackingRef.current?.();
+    }
+  }, [robotViewMode]);
   const [robotTelemetry, setRobotTelemetry] = useState<RobotTwinTelemetry>({
     activeDof: 44,
     peakTorqueNm: 0,
@@ -793,8 +813,12 @@ export default function Scene3D({
 
     let latestMappedHands: MappedHand3D[] = [];
     let lastProcessedPacketTs = -1;
+    let lastSinglePacketArrivedMs = -Infinity;
+    let lastSingleRobotFrame: FusedHandFrame | null = null;
+    let latestUpstreamMirrored = isMirroredRef.current;
     let lastGrabState: GrabState = 'IDLE';
     let lastMode = sourceModeRef.current;
+    let lastCameraViewMode: RobotViewMode = robotViewModeRef.current;
     let lastHudCommitMs = 0;
     let peaceSpawnCycle = 0;
     let latestBlendshapesRef: number[] | null = null;
@@ -952,10 +976,12 @@ export default function Scene3D({
         const packet = frameStream.latestRef.current as RelayedHandFramePacket | null;
         if (packet && packet.timestamp !== lastProcessedPacketTs) {
           lastProcessedPacketTs = packet.timestamp;
+          lastSinglePacketArrivedMs = nowMs;
           const packetMirrored =
             typeof packet.isMirrored === 'boolean'
               ? packet.isMirrored
               : isMirroredRef.current;
+          latestUpstreamMirrored = packetMirrored;
           latestMappedHands = handMapper.mapPacket(
             packet,
             packetMirrored,
@@ -968,8 +994,11 @@ export default function Scene3D({
           grabController.ingestMappedHands(latestMappedHands, packet.timestamp);
           handModels.ingestPacketHands(latestMappedHands, packet.timestamp);
 
-        let singlePose3D = undefined;
-          if (showBodyPoseRef.current && packet.pose) {
+          let singlePose3D = undefined;
+          if (
+            (showBodyPoseRef.current || robotViewModeRef.current !== 'SANDBOX') &&
+            packet.pose
+          ) {
             singlePose3D = fusionEngine.mapSingleCameraPose(
               packet,
               latestMappedHands,
@@ -981,27 +1010,9 @@ export default function Scene3D({
             poseModel.ingestPose(singlePose3D, nowMs);
           }
 
-          if (fusedFrameRef) {
-            fusedFrameRef.current = {
-              timestamp: nowMs,
-              activeCameraCount: 1,
-              hands: latestMappedHands.map((mh) => ({
-                handedness: mh.handedness,
-                confidence: mh.score,
-                contributingCameras: ['local'],
-                pinchDistance: mh.metricPinchDistance,
-                landmarks3D: mh.joints.map((p) => ({
-                  x: p.x,
-                  y: p.y,
-                  z: p.z,
-                })),
-              })),
-              ...(singlePose3D ? { pose3D: singlePose3D } : {}),
-            };
-          }
-
+          let singleFace3D = undefined;
           if (packet.face) {
-            const singleFace3D = fusionEngine.mapSingleCameraFace(
+            singleFace3D = fusionEngine.mapSingleCameraFace(
               packet.face,
               singlePose3D,
               nowMs,
@@ -1013,8 +1024,34 @@ export default function Scene3D({
               latestBlendshapesRef = singleFace3D.blendshapes;
             }
           }
-        } else if (!packet) {
+
+          const singleFrame: FusedHandFrame = {
+            timestamp: nowMs,
+            activeCameraCount: 1,
+            hands: latestMappedHands.map((mh) => ({
+              handedness: mh.handedness,
+              confidence: mh.score,
+              contributingCameras: ['local'],
+              pinchDistance: mh.metricPinchDistance,
+              landmarks3D: mh.joints.map((p) => ({
+                x: p.x,
+                y: p.y,
+                z: p.z,
+              })),
+            })),
+            ...(singlePose3D ? { pose3D: singlePose3D } : {}),
+            ...(singleFace3D ? { face3D: singleFace3D } : {}),
+          };
+          lastSingleRobotFrame = singleFrame;
+          if (fusedFrameRef) {
+            fusedFrameRef.current = singleFrame;
+          }
+        } else if (!packet || nowMs - lastSinglePacketArrivedMs > 450) {
           latestMappedHands = [];
+          lastSingleRobotFrame = null;
+          if (fusedFrameRef) {
+            fusedFrameRef.current = null;
+          }
         }
 
         if (
@@ -1158,12 +1195,25 @@ export default function Scene3D({
         );
       }
 
-      handModels.updateFrameState(nowMs, handModes);
-      poseModel.updateVisibility(nowMs, showBodyPoseRef.current);
-      faceModel.updateFrameState(nowMs, faceModeRef.current);
-
       // Phase 16: 240 Hz Upper-Body Robot Digital Twin dynamics + strict scene separation
       const rMode = robotViewModeRef.current;
+      if (rMode !== lastCameraViewMode) {
+        lastCameraViewMode = rMode;
+        if (rMode === 'ROBOT_TWIN') {
+          camera.position.set(0, 1.38, 2.38);
+          controls.target.set(0, 1.04, 0.08);
+          controls.update();
+        } else if (rMode === 'SIDE_BY_SIDE') {
+          camera.position.set(0, 1.35, 3.15);
+          controls.target.set(0, 0.85, 0);
+          controls.update();
+        } else {
+          camera.position.set(0, 1.08, 1.82);
+          controls.target.set(0, 0.36, 0);
+          controls.update();
+        }
+      }
+
       const showRobot = rMode === 'ROBOT_TWIN' || rMode === 'SIDE_BY_SIDE';
       const showSandbox = rMode === 'SANDBOX' || rMode === 'SIDE_BY_SIDE';
       const zbNow = zenBackdropRef.current;
@@ -1176,41 +1226,24 @@ export default function Scene3D({
       airDrawing.rootGroup.position.x = sandboxOffsetX;
       physicsWorld.rootGroup.visible = showSandbox && allowGrid;
 
+      handModels.setPlacement(sandboxOffsetX, showSandbox);
+      handModels.updateFrameState(nowMs, handModes);
+      poseModel.setOffsetX(sandboxOffsetX);
+      poseModel.updateVisibility(nowMs, showSandbox && showBodyPoseRef.current);
+      faceModel.setOffsetX(sandboxOffsetX);
+      faceModel.updateFrameState(nowMs, showSandbox ? faceModeRef.current : 'OFF');
+
       if (showRobot) {
         robotController.kinematics.applyBoneProfile(
           phase14SettingsRef.current?.boneProfile ?? null
         );
         const liveRobotFrame: FusedHandFrame | null =
-          fusedFrameRef?.current ??
-          (latestMappedHands.length > 0
-            ? {
-                timestamp: nowMs,
-                activeCameraCount: 1,
-                hands: latestMappedHands.map((mh) => ({
-                  handedness: mh.handedness,
-                  confidence: mh.score,
-                  contributingCameras: ['local'],
-                  pinchDistance: mh.metricPinchDistance,
-                  landmarks3D: mh.joints.map((p) => ({
-                    x: p.x,
-                    y: p.y,
-                    z: p.z,
-                  })),
-                })),
-              }
-            : null);
+          fusedFrameRef?.current ?? lastSingleRobotFrame;
         const poseCount =
           liveRobotFrame?.solvedBody?.landmarks3D?.length ??
           liveRobotFrame?.pose3D?.landmarks3D?.length ??
           0;
         const handCount = liveRobotFrame?.hands?.length ?? 0;
-        robotInputSourceRef.current = testWaveEnabledRef.current
-          ? 'WAVE'
-          : poseCount >= 25
-            ? 'POSE+HANDS'
-            : handCount > 0
-              ? 'HANDS_ONLY'
-              : 'NO_INPUT';
         const baseX = rMode === 'SIDE_BY_SIDE' ? 0.9 : 0.0;
         robotController.step(
           liveRobotFrame,
@@ -1225,7 +1258,7 @@ export default function Scene3D({
           testWaveEnabledRef.current
         );
         robotModel.setXRayChassis(muscleSettingsRef.current.xrayChassis);
-        robotModel.syncFromController(
+        const driveStatus = robotModel.syncFromController(
           robotController,
           true,
           robotSettingsRef.current.showTargetGhost,
@@ -1235,8 +1268,16 @@ export default function Scene3D({
           hardwareSettingsRef.current.hilOverlayEnabled,
           liveRobotFrame,
           dtSec,
-          testWaveEnabledRef.current
+          testWaveEnabledRef.current,
+          mode === 'FUSED' ? isMirroredRef.current : latestUpstreamMirrored,
+          nowMs,
+          allowGrid
         );
+        robotDiagRef.current = {
+          posePts: poseCount,
+          handCount,
+          drive: driveStatus,
+        };
         muscleModel.sync(
           robotController.tendonRouter,
           robotController.muscleSolver,
@@ -1245,14 +1286,20 @@ export default function Scene3D({
           neuromotorSettingsRef.current.thermalViewEnabled,
           robotController.fatigueModel.tempC
         );
+        const showProceduralTaxels =
+          rMode !== 'ROBOT_TWIN' &&
+          (!robotModel.glbHumanoid.loaded ||
+            muscleSettingsRef.current.driveMode === 'TENDON_MUSCLE' ||
+            tactileSettingsRef.current.showContactForces);
         tactileVisuals.sync(
           robotController.tactileGrasp,
           robotController.fingerTendons,
           true,
-          tactileSettingsRef.current.showFingerTendons,
-          tactileSettingsRef.current.showContactForces,
+          showProceduralTaxels && tactileSettingsRef.current.showFingerTendons,
+          rMode !== 'ROBOT_TWIN' && tactileSettingsRef.current.showContactForces,
           baseX,
-          robotController.kinematics.linkWorldMatrices
+          robotController.kinematics.linkWorldMatrices,
+          showProceduralTaxels
         );
       } else {
         robotModel.syncFromController(robotController, false, false, 0, 0.62, 0);
@@ -1442,7 +1489,7 @@ export default function Scene3D({
           );
           setHardwareSnapshot(robotController.getHardwareSnapshot());
           setHardwareHistory([...robotController.hardwareBridge.history]);
-          setRobotInputSource(robotInputSourceRef.current);
+          setRobotDiag(robotDiagRef.current);
         }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
@@ -2114,7 +2161,9 @@ export default function Scene3D({
               }}
               testWaveEnabled={testWaveEnabled}
               onToggleTestWave={() => setTestWaveEnabled((p) => !p)}
-              inputSourceLabel={robotInputSource}
+              posePtsCount={robotDiag.posePts}
+              handCount={robotDiag.handCount}
+              driveStatus={robotDiag.drive}
               mirrorMode={glbMirrorMode}
               onToggleMirrorMode={() =>
                 setGlbMirrorMode((prev) => {

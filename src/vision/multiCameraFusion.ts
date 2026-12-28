@@ -71,6 +71,7 @@ export interface FusedPoseLandmark3D {
   y: number;
   z: number;
   visibility: number;
+  normY?: number;
 }
 
 export interface FusedPose3D {
@@ -1069,6 +1070,7 @@ export class MultiCameraFusionEngine {
           freshnessDecay: 1,
           worldJoints: this.singlePoseCache.transformedPoseJoints,
           visibilities: this.singlePoseCache.poseVisibilities,
+          rawLandmarks2D: packet.pose.landmarks,
         },
       ],
       nowMs,
@@ -1414,11 +1416,23 @@ export class MultiCameraFusionEngine {
         this.filteredJoint.set(bx, by, bz);
       }
 
+      let bestNormY: number | undefined = undefined;
+      let bestNormVis = -1;
+      for (let c = 0; c < candidates.length; c++) {
+        const obs = candidates[c];
+        const vis = obs.visibilities[i];
+        if (obs.rawLandmarks2D && obs.rawLandmarks2D[i] && vis > bestNormVis) {
+          bestNormVis = vis;
+          bestNormY = obs.rawLandmarks2D[i].y;
+        }
+      }
+
       landmarks3D[i] = {
         x: this.filteredJoint.x,
         y: this.filteredJoint.y,
         z: this.filteredJoint.z,
         visibility: maxVis,
+        ...(bestNormY !== undefined ? { normY: bestNormY } : {}),
       };
     }
 

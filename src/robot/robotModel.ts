@@ -6,6 +6,7 @@ import { RobotKinematicsTree } from './robotKinematics';
 import {
   GlbHumanoidModel,
   type GlbLoadStatus,
+  type HumanoidDriveStatus,
   type HumanoidFramingMode,
 } from './glbHumanoidModel';
 
@@ -23,6 +24,7 @@ export class RobotModelManager {
   public readonly glbHumanoid: GlbHumanoidModel;
   private readonly ghostGroup: THREE.Group;
   private readonly realGhostGroup: THREE.Group;
+  private readonly studioPadGroup: THREE.Group;
   private readonly linkGroups: Record<string, THREE.Group> = {};
   private readonly ghostGroups: Record<string, THREE.Group> = {};
   private readonly realGhostGroups: Record<string, THREE.Group> = {};
@@ -46,6 +48,32 @@ export class RobotModelManager {
     scene.add(this.rootGroup);
 
     this.glbHumanoid = new GlbHumanoidModel(scene, onGlbStatusChange);
+
+    // Subtle grounded studio circular pad at y = 0 under the .glb humanoid
+    this.studioPadGroup = new THREE.Group();
+    this.studioPadGroup.visible = false;
+    const padDiskGeo = new THREE.CylinderGeometry(0.62, 0.66, 0.016, 48);
+    const padDiskMat = new THREE.MeshStandardMaterial({
+      color: 0x1b202b,
+      roughness: 0.78,
+      metalness: 0.25,
+    });
+    const padDisk = new THREE.Mesh(padDiskGeo, padDiskMat);
+    padDisk.position.y = -0.008;
+    padDisk.receiveShadow = true;
+    const padRimGeo = new THREE.RingGeometry(0.58, 0.615, 48);
+    const padRimMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+    });
+    const padRim = new THREE.Mesh(padRimGeo, padRimMat);
+    padRim.rotation.x = -Math.PI * 0.5;
+    padRim.position.y = 0.002;
+    this.studioPadGroup.add(padDisk, padRim);
+    scene.add(this.studioPadGroup);
+    this.disposables.push(padDiskGeo, padDiskMat, padRimGeo, padRimMat);
 
     this.ghostGroup = new THREE.Group();
     this.ghostGroup.visible = false;
@@ -286,10 +314,14 @@ export class RobotModelManager {
     showRealHardwareGhost = false,
     frame: FusedHandFrame | null = null,
     dtSec = 1 / 60,
-    testWaveEnabled = false
-  ): void {
+    testWaveEnabled = false,
+    upstreamMirrored = true,
+    nowMs = performance.now(),
+    showStudioPad = true
+  ): HumanoidDriveStatus {
     const useGlb = this.glbHumanoid.loaded;
     this.glbHumanoid.root.visible = visible && useGlb;
+    this.studioPadGroup.visible = visible && useGlb && showStudioPad;
     this.rootGroup.visible = visible && !useGlb;
     this.ghostGroup.visible = visible && showTargetGhost && !useGlb;
     this.realGhostGroup.visible =
@@ -297,16 +329,34 @@ export class RobotModelManager {
       showRealHardwareGhost &&
       controller.hardwareBridge.state !== 'DISCONNECTED' &&
       controller.hardwareBridge.lastFeedback !== null;
-    if (!visible) return;
+    if (!visible) return 'STANDBY';
 
+    let driveStatus: HumanoidDriveStatus = 'STANDBY';
     if (useGlb) {
       this.glbHumanoid.root.position.set(baseX, 0, baseZ);
-      this.glbHumanoid.syncFromController(
+      this.studioPadGroup.position.set(baseX, 0, baseZ);
+      driveStatus = this.glbHumanoid.syncFromController(
         controller,
         frame,
         dtSec,
-        testWaveEnabled
+        testWaveEnabled,
+        upstreamMirrored,
+        nowMs
       );
+    } else {
+      const hasPose = Boolean(
+        (frame?.solvedBody?.landmarks3D?.length ??
+          frame?.pose3D?.landmarks3D?.length ??
+          0) >= 25
+      );
+      const hasHands = (frame?.hands?.length ?? 0) > 0;
+      driveStatus = testWaveEnabled
+        ? 'TEST_CYCLE'
+        : hasPose
+          ? 'POSE+HANDS'
+          : hasHands
+            ? 'HANDS_IK'
+            : 'STANDBY';
     }
 
     controller.kinematics.setBasePosition(baseX, baseY, baseZ);
@@ -368,6 +418,8 @@ export class RobotModelManager {
         group.matrixWorldNeedsUpdate = true;
       }
     }
+
+    return driveStatus;
   }
 
   public setXRayChassis(enabled: boolean): void {
@@ -393,5 +445,6 @@ export class RobotModelManager {
     this.rootGroup.removeFromParent();
     this.ghostGroup.removeFromParent();
     this.realGhostGroup.removeFromParent();
+    this.studioPadGroup.removeFromParent();
   }
 }

@@ -351,6 +351,10 @@ export class FaceModelManager {
     }
   }
 
+  setOffsetX(offsetX: number): void {
+    this.rootGroup.position.x = offsetX;
+  }
+
   updateFrameState(nowMs: number, faceMode: FaceMode): void {
     const fresh = nowMs - this.lastSeenMs <= FACE_HIDE_TIMEOUT_MS;
     if (!fresh || faceMode === 'OFF') {

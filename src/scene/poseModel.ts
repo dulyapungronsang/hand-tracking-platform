@@ -232,6 +232,10 @@ export class PoseModelManager {
     }
   }
 
+  setOffsetX(offsetX: number): void {
+    this.rootGroup.position.x = offsetX;
+  }
+
   updateVisibility(nowMs: number, enabled: boolean): void {
     if (!enabled || nowMs - this.lastSeenMs > POSE_HIDE_TIMEOUT_MS) {
       this.rootGroup.visible = false;

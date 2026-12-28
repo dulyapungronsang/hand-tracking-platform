@@ -18,6 +18,7 @@ import type {
 } from '../types/neuromotor';
 import type {
   GlbLoadStatus,
+  HumanoidDriveStatus,
   HumanoidFramingMode,
 } from '../robot/glbHumanoidModel';
 import { useI18n } from '../i18n/I18nContext';
@@ -47,7 +48,9 @@ export interface RobotControlPanelProps {
   onLoadXbot?: () => void;
   testWaveEnabled?: boolean;
   onToggleTestWave?: () => void;
-  inputSourceLabel?: 'WAVE' | 'POSE+HANDS' | 'HANDS_ONLY' | 'NO_INPUT';
+  posePtsCount?: number;
+  handCount?: number;
+  driveStatus?: HumanoidDriveStatus;
   mirrorMode?: boolean;
   onToggleMirrorMode?: () => void;
   onZeroRestPose?: () => void;
@@ -78,7 +81,9 @@ export default function RobotControlPanel({
   onLoadXbot,
   testWaveEnabled = false,
   onToggleTestWave,
-  inputSourceLabel = 'NO_INPUT',
+  posePtsCount = 0,
+  handCount = 0,
+  driveStatus = 'STANDBY',
   mirrorMode = true,
   onToggleMirrorMode,
   onZeroRestPose,
@@ -127,22 +132,33 @@ export default function RobotControlPanel({
                   {glbStatus.state}
                 </span>
               </div>
-              <div className="truncate text-zinc-300">
-                {glbStatus.state === 'LOADED'
-                  ? glbStatus.sourceName
-                  : glbStatus.errorMessage ?? glbStatus.sourceName}
+              <div className="truncate rounded bg-zinc-950/80 px-1.5 py-1 font-mono text-[9.5px] tabular-nums text-zinc-300">
+                Model:{' '}
+                <strong className="text-zinc-100">
+                  {glbStatus.state === 'LOADED'
+                    ? glbStatus.sourceName
+                    : 'FALLBACK'}
+                </strong>{' '}
+                | Bones: {glbStatus.mappedBones}/{glbStatus.totalBones} |
+                PosePts: {posePtsCount} | Hands: {handCount} | Drive:{' '}
+                <strong
+                  className={
+                    driveStatus === 'POSE+HANDS'
+                      ? 'text-emerald-300'
+                      : driveStatus === 'HANDS_IK' ||
+                          driveStatus === 'TEST_CYCLE'
+                        ? 'text-cyan-300'
+                        : 'text-zinc-400'
+                  }
+                >
+                  {driveStatus}
+                </strong>
               </div>
-              <div className="text-[10px] text-zinc-400">
-                {t('robot.bonesMapped', {
-                  mapped: glbStatus.mappedBones,
-                  total: glbStatus.totalBones,
-                  input: inputSourceLabel,
-                  mode:
-                    muscleSettings?.driveMode === 'TENDON_MUSCLE'
-                      ? 'TENDON'
-                      : 'IDEAL_PD',
-                })}
-              </div>
+              {glbStatus.state === 'ERROR' && glbStatus.errorMessage && (
+                <div className="truncate text-[9px] text-amber-300">
+                  {glbStatus.errorMessage}
+                </div>
+              )}
               <div className="flex gap-1">
                 <label className="flex-1 cursor-pointer rounded border border-cyan-500/40 bg-cyan-500/15 py-1.5 text-center font-semibold text-cyan-200 hover:bg-cyan-500/25">
                   {t('robot.uploadGlb')}

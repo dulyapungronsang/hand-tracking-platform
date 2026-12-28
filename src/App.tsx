@@ -1323,6 +1323,12 @@ function TrackingWorkspace({
           setPhase13Settings((prev) => ({ ...prev, temporalSyncEnabled: true })),
         onSwitchKalman3D: () =>
           setPhase13Settings((prev) => ({ ...prev, filterMode: 'KALMAN_3D' })),
+        onEnsureFullBodyTracking: () => {
+          setShowBodyPose(true);
+          setLocalTrackingMode((prev) =>
+            prev === 'HANDS_ONLY' ? 'HOLISTIC_543' : prev
+          );
+        },
         onBackupRestored: (backup) => {
           setCalibrations(loadGroupCalibrations(groupCode));
           setPhase14Settings((prev) => ({

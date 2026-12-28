@@ -160,7 +160,8 @@ export class TactileVisualsManager {
     showFingerTendons: boolean,
     showContactForces: boolean,
     baseX: number,
-    linkWorldMatrices: Record<string, THREE.Matrix4>
+    linkWorldMatrices: Record<string, THREE.Matrix4>,
+    showTaxelPads = true
   ): void {
     this.rootGroup.visible = visible;
     if (!visible) return;
@@ -195,6 +196,7 @@ export class TactileVisualsManager {
       const read = solver.taxels[def.id];
       const mesh = this.taxelMeshes[i];
       const mat = this.taxelMats[i];
+      mesh.visible = showTaxelPads;
       mesh.position.set(read.worldPos[0], read.worldPos[1], read.worldPos[2]);
 
       const col = read.slipping

@@ -533,6 +533,14 @@ export class HandModelManager {
     }
   }
 
+  setPlacement(offsetX: number, visible: boolean): void {
+    this.rootGroup.position.x = offsetX;
+    this.rootGroup.visible = visible;
+    if (!visible) {
+      this.debugGroup.visible = false;
+    }
+  }
+
   dispose(): void {
     for (const item of this.disposables) {
       item.dispose();
