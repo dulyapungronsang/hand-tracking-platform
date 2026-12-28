@@ -48,6 +48,9 @@ export interface RobotControlPanelProps {
   testWaveEnabled?: boolean;
   onToggleTestWave?: () => void;
   inputSourceLabel?: 'WAVE' | 'POSE+HANDS' | 'HANDS_ONLY' | 'NO_INPUT';
+  mirrorMode?: boolean;
+  onToggleMirrorMode?: () => void;
+  onZeroRestPose?: () => void;
 }
 
 export default function RobotControlPanel({
@@ -76,6 +79,9 @@ export default function RobotControlPanel({
   testWaveEnabled = false,
   onToggleTestWave,
   inputSourceLabel = 'NO_INPUT',
+  mirrorMode = true,
+  onToggleMirrorMode,
+  onZeroRestPose,
 }: RobotControlPanelProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(true);
@@ -188,6 +194,32 @@ export default function RobotControlPanel({
                       {fm === 'FULL_BODY' ? t('robot.fullBody') : t('robot.upperBody')}
                     </button>
                   ))}
+                </div>
+              )}
+              {(onToggleMirrorMode || onZeroRestPose) && (
+                <div className="grid grid-cols-2 gap-1">
+                  {onToggleMirrorMode && (
+                    <button
+                      type="button"
+                      onClick={onToggleMirrorMode}
+                      className={`rounded border py-1 text-[10px] font-semibold ${
+                        mirrorMode
+                          ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                          : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                      }`}
+                    >
+                      Mirror: {mirrorMode ? 'ON' : 'OFF'}
+                    </button>
+                  )}
+                  {onZeroRestPose && (
+                    <button
+                      type="button"
+                      onClick={onZeroRestPose}
+                      className="rounded border border-zinc-700 bg-zinc-950 py-1 text-[10px] font-semibold text-zinc-200 hover:bg-zinc-800"
+                    >
+                      Zero Rest Pose
+                    </button>
+                  )}
                 </div>
               )}
               <div className="text-[9px] text-zinc-500">

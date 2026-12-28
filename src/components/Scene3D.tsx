@@ -316,6 +316,7 @@ export default function Scene3D({
   const [testWaveEnabled, setTestWaveEnabled] = useState(false);
   const testWaveEnabledRef = useRef(testWaveEnabled);
   testWaveEnabledRef.current = testWaveEnabled;
+  const [glbMirrorMode, setGlbMirrorMode] = useState(true);
   const [robotInputSource, setRobotInputSource] = useState<
     'WAVE' | 'POSE+HANDS' | 'HANDS_ONLY' | 'NO_INPUT'
   >('NO_INPUT');
@@ -1213,7 +1214,10 @@ export default function Scene3D({
           baseX,
           0.62,
           0.0,
-          hardwareSettingsRef.current.hilOverlayEnabled
+          hardwareSettingsRef.current.hilOverlayEnabled,
+          liveRobotFrame,
+          dtSec,
+          testWaveEnabledRef.current
         );
         muscleModel.sync(
           robotController.tendonRouter,
@@ -2093,6 +2097,17 @@ export default function Scene3D({
               testWaveEnabled={testWaveEnabled}
               onToggleTestWave={() => setTestWaveEnabled((p) => !p)}
               inputSourceLabel={robotInputSource}
+              mirrorMode={glbMirrorMode}
+              onToggleMirrorMode={() =>
+                setGlbMirrorMode((prev) => {
+                  const next = !prev;
+                  robotModelRef.current?.glbHumanoid.setMirrorMode(next);
+                  return next;
+                })
+              }
+              onZeroRestPose={() =>
+                robotModelRef.current?.glbHumanoid.captureNeutralRestPose()
+              }
               settings={robotSettings}
               onUpdateSettings={setRobotSettings}
               telemetry={robotTelemetry}

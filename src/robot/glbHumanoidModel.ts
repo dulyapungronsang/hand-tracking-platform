@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { FusedHand, FusedHandFrame } from '../vision/multiCameraFusion';
 import type { PdTorqueController } from './pdTorqueController';
 import { JOINT_INDEX_BY_ID } from '../types/robot';
 
@@ -23,7 +24,8 @@ interface MappedBoneEntry {
   bone: THREE.Bone;
   restLocalQuat: THREE.Quaternion;
   restWorldQuat: THREE.Quaternion;
-  restParentWorldQuat: THREE.Quaternion;
+  restDirWorld: THREE.Vector3;
+  localCurlAxis: THREE.Vector3;
 }
 
 function normalizeBoneName(raw: string): string {
@@ -52,7 +54,7 @@ const BONE_PATTERNS: ReadonlyArray<{ key: string; re: RegExp }> = [
   { key: 'r_forearm', re: /^(rightforearm|rightlowerarm|rforearm|rlowerarm|forearmr)$/ },
   { key: 'r_hand', re: /^(righthand|rhand|handr|rightwrist)$/ },
 
-  // Left / Right Fingers (1..3)
+  // Fingers (L/R x 15 phalanges)
   ...(['l', 'r'] as const).flatMap((s) => {
     const side = s === 'l' ? '(left|l)' : '(right|r)';
     return (['thumb', 'index', 'middle', 'ring', 'pinky'] as const).flatMap(
@@ -65,14 +67,29 @@ const BONE_PATTERNS: ReadonlyArray<{ key: string; re: RegExp }> = [
   }),
 ];
 
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function isFiniteQuat(q: THREE.Quaternion): boolean {
+  return (
+    Number.isFinite(q.x) &&
+    Number.isFinite(q.y) &&
+    Number.isFinite(q.z) &&
+    Number.isFinite(q.w)
+  );
+}
+
 /**
- * Real Rigged 3D Humanoid `.glb` Loader & Bind-Pose Safe Bone Retargeter.
- * Uses world-space bind-pose delta quaternions converted into each bone's parent
- * local space so Mixamo, Xbot, RPM, and VRM-derived rigs never twist inside-out.
+ * Exact Bind-Pose World-Vector Alignment (`setFromUnitVectors`) Humanoid Retargeter.
+ * Measures every bone's true rest direction & finger curl axis at bind time so
+ * T-Pose/A-Pose rigs (Xbot, Mixamo, RPM, VRM) track MediaPipe 3D pose naturally
+ * without Euler-axis errors or inside-out elbows.
  */
 export class GlbHumanoidModel {
   public readonly root = new THREE.Group();
   public loaded = false;
+  public mirrorMode = true;
   public status: GlbLoadStatus = {
     state: 'IDLE',
     sourceName: 'Fallback Mannequin',
@@ -90,13 +107,28 @@ export class GlbHumanoidModel {
   private hipWorldY = 0.92;
   private onStatusChange?: (status: GlbLoadStatus) => void;
 
-  // Reusable zero-GC scratch math pool
-  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
-  private readonly tmpDeltaWorld = new THREE.Quaternion();
-  private readonly tmpTargetWorld = new THREE.Quaternion();
-  private readonly tmpParentWorld = new THREE.Quaternion();
-  private readonly tmpParentInv = new THREE.Quaternion();
-  private readonly tmpTargetLocal = new THREE.Quaternion();
+  // Optional zero-rest torso offset (captures user's relaxed posture)
+  private neutralTorsoQuatInv = new THREE.Quaternion();
+  private captureNeutralPending = false;
+
+  // Zero-GC scratch math pool
+  private readonly vA = new THREE.Vector3();
+  private readonly vB = new THREE.Vector3();
+  private readonly vC = new THREE.Vector3();
+  private readonly vD = new THREE.Vector3();
+  private readonly vE = new THREE.Vector3();
+  private readonly vF = new THREE.Vector3();
+  private readonly vUp = new THREE.Vector3(0, 1, 0);
+  private readonly qSwing = new THREE.Quaternion();
+  private readonly qTwist = new THREE.Quaternion();
+  private readonly qTargetWorld = new THREE.Quaternion();
+  private readonly qParentWorld = new THREE.Quaternion();
+  private readonly qParentInv = new THREE.Quaternion();
+  private readonly qTargetLocal = new THREE.Quaternion();
+  private readonly qCurl = new THREE.Quaternion();
+  private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly matBasis = new THREE.Matrix4();
+  private readonly qBasisLive = new THREE.Quaternion();
 
   constructor(
     parentScene: THREE.Object3D,
@@ -110,6 +142,14 @@ export class GlbHumanoidModel {
   private emitStatus(next: GlbLoadStatus): void {
     this.status = next;
     this.onStatusChange?.(next);
+  }
+
+  public setMirrorMode(mirror: boolean): void {
+    this.mirrorMode = mirror;
+  }
+
+  public captureNeutralRestPose(): void {
+    this.captureNeutralPending = true;
   }
 
   public async loadFromUrl(url: string, label: string): Promise<boolean> {
@@ -181,8 +221,8 @@ export class GlbHumanoidModel {
   ): void {
     this.clearCurrentModel();
     this.activeObjectUrl = objectUrl;
+    this.neutralTorsoQuatInv.identity();
 
-    // Measure bounding box and uniformly scale to 1.70m standing human height
     loadedScene.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(loadedScene);
     const size = new THREE.Vector3();
@@ -198,7 +238,6 @@ export class GlbHumanoidModel {
       -center.z * scale
     );
 
-    // Enable shadows + ensure reasonable PBR roughness/metalness visibility
     this.legMeshes.length = 0;
     let totalBones = 0;
     this.mapped.clear();
@@ -223,9 +262,7 @@ export class GlbHumanoidModel {
         for (const m of mats) {
           if (m instanceof THREE.MeshStandardMaterial) {
             m.envMapIntensity = 1.0;
-            if (m.metalness > 0.8 && m.roughness < 0.15) {
-              m.roughness = 0.25;
-            }
+            if (m.metalness > 0.8 && m.roughness < 0.15) m.roughness = 0.25;
             m.needsUpdate = true;
           }
         }
@@ -238,15 +275,14 @@ export class GlbHumanoidModel {
           if (!this.mapped.has(pat.key) && pat.re.test(norm)) {
             const restLocalQuat = obj.quaternion.clone();
             const restWorldQuat = new THREE.Quaternion();
-            const restParentWorldQuat = new THREE.Quaternion();
             obj.getWorldQuaternion(restWorldQuat);
-            if (obj.parent) obj.parent.getWorldQuaternion(restParentWorldQuat);
             this.mapped.set(pat.key, {
               key: pat.key,
               bone: obj,
               restLocalQuat,
               restWorldQuat,
-              restParentWorldQuat,
+              restDirWorld: new THREE.Vector3(0, 1, 0),
+              localCurlAxis: new THREE.Vector3(1, 0, 0),
             });
             break;
           }
@@ -254,11 +290,88 @@ export class GlbHumanoidModel {
       }
     });
 
+    // Auto-measure exact bind-pose bone direction vectors from child positions
+    loadedScene.updateMatrixWorld(true);
+    const childPairs: ReadonlyArray<[string, string]> = [
+      ['spine', 'chest'],
+      ['chest', 'neck'],
+      ['neck', 'head'],
+      ['l_upper_arm', 'l_forearm'],
+      ['l_forearm', 'l_hand'],
+      ['l_hand', 'l_middle1'],
+      ['r_upper_arm', 'r_forearm'],
+      ['r_forearm', 'r_hand'],
+      ['r_hand', 'r_middle1'],
+      ...(['l', 'r'] as const).flatMap((s) =>
+        (['thumb', 'index', 'middle', 'ring', 'pinky'] as const).flatMap(
+          (f): Array<[string, string]> => [
+            [`${s}_${f}1`, `${s}_${f}2`],
+            [`${s}_${f}2`, `${s}_${f}3`],
+          ]
+        )
+      ),
+    ];
+
+    for (const [pKey, cKey] of childPairs) {
+      const pEntry = this.mapped.get(pKey);
+      const cEntry = this.mapped.get(cKey);
+      if (!pEntry || !cEntry) continue;
+      pEntry.bone.getWorldPosition(this.vA);
+      cEntry.bone.getWorldPosition(this.vB);
+      this.vC.subVectors(this.vB, this.vA);
+      if (this.vC.lengthSq() > 1e-6) {
+        pEntry.restDirWorld.copy(this.vC).normalize();
+      }
+    }
+
+    // For distal tip bones (idx 3), inherit direction from sibling phalanx 2
+    for (const s of ['l', 'r'] as const) {
+      for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky'] as const) {
+        const e2 = this.mapped.get(`${s}_${f}2`);
+        const e3 = this.mapped.get(`${s}_${f}3`);
+        if (e2 && e3) e3.restDirWorld.copy(e2.restDirWorld);
+      }
+    }
+
+    // Auto-detect exact local finger curl axis from bind palm normal
+    for (const s of ['l', 'r'] as const) {
+      const hand = this.mapped.get(`${s}_hand`);
+      const idx1 = this.mapped.get(`${s}_index1`);
+      const pnk1 = this.mapped.get(`${s}_pinky1`);
+      const palmN = new THREE.Vector3(0, -1, 0);
+      if (hand && idx1 && pnk1) {
+        hand.bone.getWorldPosition(this.vA);
+        idx1.bone.getWorldPosition(this.vB);
+        pnk1.bone.getWorldPosition(this.vC);
+        this.vD.subVectors(this.vB, this.vA);
+        this.vE.subVectors(this.vC, this.vA);
+        palmN.crossVectors(this.vD, this.vE);
+        if (palmN.lengthSq() > 1e-6) {
+          palmN.normalize();
+          if (s === 'r') palmN.negate();
+        } else {
+          palmN.set(0, -1, 0);
+        }
+      }
+      for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky'] as const) {
+        for (const k of [1, 2, 3] as const) {
+          const entry = this.mapped.get(`${s}_${f}${k}`);
+          if (!entry) continue;
+          const worldAxis = this.vF
+            .crossVectors(entry.restDirWorld, palmN);
+          if (worldAxis.lengthSq() > 1e-6) {
+            worldAxis.normalize();
+            const invRest = this.qParentInv.copy(entry.restWorldQuat).invert();
+            entry.localCurlAxis.copy(worldAxis).applyQuaternion(invRest).normalize();
+          }
+        }
+      }
+    }
+
     const hipsEntry = this.mapped.get('hips');
     if (hipsEntry) {
-      const hp = new THREE.Vector3();
-      hipsEntry.bone.getWorldPosition(hp);
-      this.hipWorldY = hp.y;
+      hipsEntry.bone.getWorldPosition(this.vA);
+      this.hipWorldY = this.vA.y;
     }
 
     this.modelGroup = loadedScene;
@@ -281,97 +394,315 @@ export class GlbHumanoidModel {
       lm.visible = mode === 'FULL_BODY';
     }
     if (this.modelGroup) {
-      // Shift slightly downward in Upper-Body mode to seat waist cleanly on pedestal
-      const baseOffset = mode === 'UPPER_BODY' ? -this.hipWorldY + 0.62 : 0;
       const box = new THREE.Box3().setFromObject(this.modelGroup);
       if (mode === 'FULL_BODY') {
         this.modelGroup.position.y -= box.min.y;
       } else {
-        this.modelGroup.position.y = baseOffset;
+        this.modelGroup.position.y = -this.hipWorldY + 0.62;
       }
     }
   }
 
+  private alignBoneWorldDir(
+    entry: MappedBoneEntry,
+    liveDir: THREE.Vector3,
+    alpha: number,
+    twistPlaneNormal?: THREE.Vector3
+  ): void {
+    if (liveDir.lengthSq() < 1e-6) return;
+    this.vF.copy(liveDir).normalize();
+    this.qSwing.setFromUnitVectors(entry.restDirWorld, this.vF);
+    this.qTargetWorld.copy(this.qSwing).multiply(entry.restWorldQuat);
+
+    // Optional clamped elbow bend-plane twist stabilization
+    if (twistPlaneNormal && twistPlaneNormal.lengthSq() > 1e-5) {
+      const refAngle = Math.atan2(twistPlaneNormal.z, twistPlaneNormal.y);
+      const clampedTwist = clamp(refAngle * 0.25, -0.5, 0.5);
+      this.qTwist.setFromAxisAngle(this.vF, clampedTwist);
+      this.qTargetWorld.premultiply(this.qTwist);
+    }
+
+    if (entry.bone.parent) {
+      entry.bone.parent.getWorldQuaternion(this.qParentWorld);
+      this.qParentInv.copy(this.qParentWorld).invert();
+      this.qTargetLocal.copy(this.qParentInv).multiply(this.qTargetWorld);
+    } else {
+      this.qTargetLocal.copy(this.qTargetWorld);
+    }
+
+    if (isFiniteQuat(this.qTargetLocal)) {
+      entry.bone.quaternion.slerp(this.qTargetLocal, alpha);
+      entry.bone.updateWorldMatrix(false, false);
+    }
+  }
+
   /**
-   * Bind-pose safe world-space delta retargeting from the 44-DOF PdTorqueController.
+   * Drives `.glb` skeleton strictly top-down using bind-pose world-vector alignment.
+   * Falls back smoothly to PdTorqueController joint angles during `Test Wave`.
    */
-  public syncFromController(controller: PdTorqueController): void {
+  public syncFromController(
+    controller: PdTorqueController,
+    frame: FusedHandFrame | null = null,
+    dtSec = 1 / 60,
+    testWaveEnabled = false
+  ): void {
     if (!this.loaded || !this.modelGroup) return;
 
-    const getQ = (jointId: string): number => {
-      const idx = JOINT_INDEX_BY_ID.get(jointId);
-      if (idx === undefined) return 0;
-      const val = controller.q[idx];
-      return Number.isFinite(val) ? Math.max(-2.2, Math.min(2.2, val)) : 0;
+    const dt = clamp(dtSec, 0.001, 0.05);
+    const armAlpha = 1 - Math.exp(-16 * dt);
+    const fingerAlpha = 1 - Math.exp(-22 * dt);
+
+    // Use PD controller joint angles during Test Wave for crisp sinusoidal preview
+    if (testWaveEnabled || !frame || (!frame.pose3D && !frame.solvedBody && (frame.hands?.length ?? 0) === 0)) {
+      this.syncFromPdAngles(controller, armAlpha, fingerAlpha);
+      this.root.updateMatrixWorld(true);
+      return;
+    }
+
+    const posePts = frame.solvedBody?.landmarks3D ?? frame.pose3D?.landmarks3D ?? null;
+    const hasPose = Boolean(posePts && posePts.length >= 25);
+    const singleCamZScale = frame.activeCameraCount <= 1 ? 0.75 : 1.0;
+
+    const readPosePt = (idx: number, out: THREE.Vector3) => {
+      const p = posePts![idx];
+      const mx = this.mirrorMode ? -p.x : p.x;
+      out.set(mx, p.y, p.z * singleCamZScale);
     };
 
-    const applyDelta = (key: string, rx: number, ry: number, rz: number) => {
-      const entry = this.mapped.get(key);
-      if (!entry) return;
-      this.tmpEuler.set(rx, ry, rz, 'XYZ');
-      this.tmpDeltaWorld.setFromEuler(this.tmpEuler);
-      this.tmpTargetWorld
-        .copy(this.tmpDeltaWorld)
-        .multiply(entry.restWorldQuat);
-      if (entry.bone.parent) {
-        entry.bone.parent.getWorldQuaternion(this.tmpParentWorld);
-        this.tmpParentInv.copy(this.tmpParentWorld).invert();
-        this.tmpTargetLocal.copy(this.tmpParentInv).multiply(this.tmpTargetWorld);
-      } else {
-        this.tmpTargetLocal.copy(this.tmpTargetWorld);
-      }
-      if (
-        Number.isFinite(this.tmpTargetLocal.x) &&
-        Number.isFinite(this.tmpTargetLocal.y) &&
-        Number.isFinite(this.tmpTargetLocal.z) &&
-        Number.isFinite(this.tmpTargetLocal.w)
-      ) {
-        entry.bone.quaternion.slerp(this.tmpTargetLocal, 0.3);
-      }
-    };
+    // 1. Torso & Spine (top-down orthonormal basis)
+    if (hasPose) {
+      const lShIdx = this.mirrorMode ? 12 : 11;
+      const rShIdx = this.mirrorMode ? 11 : 12;
+      const lHpIdx = this.mirrorMode ? 24 : 23;
+      const rHpIdx = this.mirrorMode ? 23 : 24;
 
-    // Core spine & neck
-    applyDelta('chest', getQ('spine_pitch') * 0.65, getQ('spine_yaw') * 0.65, getQ('spine_roll') * 0.65);
-    applyDelta('head', getQ('neck_pitch'), getQ('neck_yaw'), getQ('neck_roll'));
+      readPosePt(lShIdx, this.vA);
+      readPosePt(rShIdx, this.vB);
+      readPosePt(lHpIdx, this.vC);
+      readPosePt(rHpIdx, this.vD);
 
-    // Arms (L/R)
-    for (const s of ['l', 'r'] as const) {
-      applyDelta(
-        `${s}_upper_arm`,
-        getQ(`${s}_shoulder_pitch`),
-        getQ(`${s}_shoulder_yaw`),
-        getQ(`${s}_shoulder_roll`)
-      );
-      applyDelta(
-        `${s}_forearm`,
-        -getQ(`${s}_elbow_flex`),
-        getQ(`${s}_forearm_pronation`),
-        0
-      );
-      applyDelta(
-        `${s}_hand`,
-        getQ(`${s}_wrist_pitch`),
-        getQ(`${s}_wrist_yaw`),
-        0
-      );
+      const midSh = this.vE.addVectors(this.vA, this.vB).multiplyScalar(0.5);
+      const midHp = this.vF.addVectors(this.vC, this.vD).multiplyScalar(0.5);
+      const torsoUp = midSh.sub(midHp);
+      if (torsoUp.lengthSq() > 1e-4) {
+        torsoUp.normalize();
+        const right = this.vD.subVectors(this.vB, this.vA).normalize();
+        const fwd = new THREE.Vector3().crossVectors(right, torsoUp).normalize();
+        right.crossVectors(torsoUp, fwd).normalize();
 
-      // Fingers (1..3)
-      const sign = s === 'l' ? 1 : -1;
-      applyDelta(`${s}_thumb1`, getQ(`${s}_thumb_mcp_flex`) * 0.5, 0, sign * getQ(`${s}_thumb_cmc_abd`) * 0.5);
-      applyDelta(`${s}_thumb2`, getQ(`${s}_thumb_mcp_flex`) * 0.6, 0, 0);
-      applyDelta(`${s}_thumb3`, getQ(`${s}_thumb_ip_flex`), 0, 0);
-
-      for (const f of ['index', 'middle', 'ring', 'pinky'] as const) {
-        const mcp = getQ(`${s}_${f}_mcp_flex`);
-        const pip = getQ(`${s}_${f}_pip_flex`);
-        applyDelta(`${s}_${f}1`, mcp, 0, 0);
-        applyDelta(`${s}_${f}2`, pip, 0, 0);
-        applyDelta(`${s}_${f}3`, pip * 0.65, 0, 0);
+        this.matBasis.makeBasis(right, torsoUp, fwd);
+        this.qBasisLive.setFromRotationMatrix(this.matBasis);
+        if (this.captureNeutralPending) {
+          this.neutralTorsoQuatInv.copy(this.qBasisLive).invert();
+          this.captureNeutralPending = false;
+        }
+        const spineEntry = this.mapped.get('spine');
+        if (spineEntry) {
+          const adjUp = torsoUp.applyQuaternion(this.neutralTorsoQuatInv);
+          this.alignBoneWorldDir(spineEntry, adjUp, armAlpha * 0.6);
+        }
       }
     }
 
-    // CRITICAL: flush updated bone matrices so Three.js SkinnedMesh renders immediately!
+    // 2. Neck & Head (from Face3D headPose preferred)
+    const headEntry = this.mapped.get('head');
+    if (headEntry && frame.face3D?.headPose?.quaternion) {
+      const q = frame.face3D.headPose.quaternion;
+      this.qTargetWorld.set(q[0], q[1], q[2], q[3]).normalize();
+      this.euler.setFromQuaternion(this.qTargetWorld, 'YXZ');
+      this.euler.set(
+        clamp(this.euler.x, -0.7, 0.7),
+        clamp(this.mirrorMode ? -this.euler.y : this.euler.y, -1.13, 1.13),
+        clamp(this.mirrorMode ? -this.euler.z : this.euler.z, -0.52, 0.52)
+      );
+      this.qSwing.setFromEuler(this.euler);
+      this.qTargetWorld.copy(this.qSwing).multiply(headEntry.restWorldQuat);
+      if (headEntry.bone.parent) {
+        headEntry.bone.parent.getWorldQuaternion(this.qParentWorld);
+        this.qTargetLocal
+          .copy(this.qParentWorld)
+          .invert()
+          .multiply(this.qTargetWorld);
+      } else {
+        this.qTargetLocal.copy(this.qTargetWorld);
+      }
+      if (isFiniteQuat(this.qTargetLocal)) {
+        headEntry.bone.quaternion.slerp(this.qTargetLocal, armAlpha);
+        headEntry.bone.updateWorldMatrix(false, false);
+      }
+    }
+
+    // 3. Arms (UpperArm -> ForeArm top-down world vector alignment)
+    if (hasPose) {
+      for (const side of ['l', 'r'] as const) {
+        const shIdx = side === 'l' ? (this.mirrorMode ? 12 : 11) : (this.mirrorMode ? 11 : 12);
+        const elIdx = side === 'l' ? (this.mirrorMode ? 14 : 13) : (this.mirrorMode ? 13 : 14);
+        const wrIdx = side === 'l' ? (this.mirrorMode ? 16 : 15) : (this.mirrorMode ? 15 : 16);
+
+        readPosePt(shIdx, this.vA);
+        readPosePt(elIdx, this.vB);
+        readPosePt(wrIdx, this.vC);
+
+        const upperDir = this.vD.subVectors(this.vB, this.vA);
+        const foreDir = this.vE.subVectors(this.vC, this.vB);
+        const upperEntry = this.mapped.get(`${side}_upper_arm`);
+        const foreEntry = this.mapped.get(`${side}_forearm`);
+
+        let planeN: THREE.Vector3 | undefined;
+        if (upperDir.lengthSq() > 1e-4 && foreDir.lengthSq() > 1e-4) {
+          const uNorm = this.vF.copy(upperDir).normalize();
+          const fNorm = new THREE.Vector3().copy(foreDir).normalize();
+          if (Math.abs(uNorm.dot(fNorm)) < 0.94) {
+            planeN = new THREE.Vector3().crossVectors(uNorm, fNorm).normalize();
+          }
+        }
+        if (upperEntry) {
+          this.alignBoneWorldDir(upperEntry, upperDir, armAlpha, planeN);
+        }
+        if (foreEntry) {
+          this.alignBoneWorldDir(foreEntry, foreDir, armAlpha);
+        }
+      }
+    }
+
+    // 4. All 10 Fingers (orientation-invariant bend angles around bind-time curl axis)
+    for (const hand of (frame.hands ?? []) as FusedHand[]) {
+      if (!hand || hand.landmarks3D.length < 21) continue;
+      const side =
+        hand.handedness === 'Left'
+          ? this.mirrorMode
+            ? 'r'
+            : 'l'
+          : this.mirrorMode
+            ? 'l'
+            : 'r';
+      const lm = hand.landmarks3D;
+
+      const bendAngle = (i0: number, i1: number, i2: number): number => {
+        this.vA.set(lm[i1].x - lm[i0].x, lm[i1].y - lm[i0].y, lm[i1].z - lm[i0].z);
+        this.vB.set(lm[i2].x - lm[i1].x, lm[i2].y - lm[i1].y, lm[i2].z - lm[i1].z);
+        if (this.vA.lengthSq() < 1e-6 || this.vB.lengthSq() < 1e-6) return 0;
+        this.vA.normalize();
+        this.vB.normalize();
+        return clamp(Math.acos(clamp(this.vA.dot(this.vB), -1, 1)), 0, 1.55);
+      };
+
+      const applyPhalanx = (key: string, theta: number) => {
+        const entry = this.mapped.get(key);
+        if (!entry) return;
+        this.qCurl.setFromAxisAngle(entry.localCurlAxis, theta);
+        this.qTargetLocal.copy(entry.restLocalQuat).multiply(this.qCurl);
+        if (isFiniteQuat(this.qTargetLocal)) {
+          entry.bone.quaternion.slerp(this.qTargetLocal, fingerAlpha);
+        }
+      };
+
+      // Thumb
+      applyPhalanx(`${side}_thumb1`, bendAngle(0, 1, 2) * 0.7);
+      applyPhalanx(`${side}_thumb2`, bendAngle(1, 2, 3));
+      applyPhalanx(`${side}_thumb3`, bendAngle(2, 3, 4));
+
+      // 4 Fingers
+      const defs: ReadonlyArray<[string, number, number, number, number]> = [
+        ['index', 5, 6, 7, 8],
+        ['middle', 9, 10, 11, 12],
+        ['ring', 13, 14, 15, 16],
+        ['pinky', 17, 18, 19, 20],
+      ];
+      for (const [fname, mcp, pip, dip, tip] of defs) {
+        applyPhalanx(`${side}_${fname}1`, bendAngle(0, mcp, pip));
+        applyPhalanx(`${side}_${fname}2`, bendAngle(mcp, pip, dip));
+        applyPhalanx(`${side}_${fname}3`, bendAngle(pip, dip, tip));
+      }
+
+      // Hands-only fallback arm alignment when Pose is off-camera
+      if (!hasPose) {
+        const upperEntry = this.mapped.get(`${side}_upper_arm`);
+        const foreEntry = this.mapped.get(`${side}_forearm`);
+        const sign = side === 'l' ? 1 : -1;
+        const w0 = lm[0];
+        const targetDir = this.vC.set(
+          (this.mirrorMode ? -w0.x : w0.x) - sign * 0.2,
+          w0.y - 1.08,
+          w0.z * 0.75 + 0.15
+        );
+        if (upperEntry) this.alignBoneWorldDir(upperEntry, targetDir, armAlpha);
+        if (foreEntry) {
+          this.vD.set(targetDir.x * 0.4, Math.max(0.1, targetDir.y + 0.35), 0.45);
+          this.alignBoneWorldDir(foreEntry, this.vD, armAlpha);
+        }
+      }
+    }
+
     this.root.updateMatrixWorld(true);
+  }
+
+  private syncFromPdAngles(
+    controller: PdTorqueController,
+    armAlpha: number,
+    fingerAlpha: number
+  ): void {
+    const getQ = (id: string) => {
+      const idx = JOINT_INDEX_BY_ID.get(id);
+      if (idx === undefined) return 0;
+      const v = controller.q[idx];
+      return Number.isFinite(v) ? clamp(v, -2.1, 2.1) : 0;
+    };
+
+    for (const s of ['l', 'r'] as const) {
+      const up = this.mapped.get(`${s}_upper_arm`);
+      const fo = this.mapped.get(`${s}_forearm`);
+      const sp = getQ(`${s}_shoulder_pitch`);
+      const sr = getQ(`${s}_shoulder_roll`);
+      const el = getQ(`${s}_elbow_flex`);
+      const sign = s === 'l' ? 1 : -1;
+      if (up) {
+        this.vC.set(
+          sign * Math.sin(Math.abs(sr) + 0.25),
+          -Math.cos(sp),
+          -Math.sin(sp)
+        );
+        this.alignBoneWorldDir(up, this.vC, armAlpha);
+      }
+      if (fo) {
+        this.vD.set(
+          sign * 0.15,
+          -Math.cos(sp + el * 0.85),
+          -Math.sin(sp + el * 0.85)
+        );
+        this.alignBoneWorldDir(fo, this.vD, armAlpha);
+      }
+      for (const f of ['index', 'middle', 'ring', 'pinky'] as const) {
+        const mcp = getQ(`${s}_${f}_mcp_flex`);
+        const pip = getQ(`${s}_${f}_pip_flex`);
+        for (const [k, ang] of [[1, mcp], [2, pip], [3, pip * 0.65]] as const) {
+          const entry = this.mapped.get(`${s}_${f}${k}`);
+          if (!entry) continue;
+          this.qCurl.setFromAxisAngle(entry.localCurlAxis, clamp(ang, 0, 1.5));
+          this.qTargetLocal.copy(entry.restLocalQuat).multiply(this.qCurl);
+          if (isFiniteQuat(this.qTargetLocal)) {
+            entry.bone.quaternion.slerp(this.qTargetLocal, fingerAlpha);
+          }
+        }
+      }
+    }
+
+    const head = this.mapped.get('head');
+    if (head) {
+      this.euler.set(getQ('neck_pitch'), getQ('neck_yaw'), getQ('neck_roll'));
+      this.qSwing.setFromEuler(this.euler);
+      this.qTargetWorld.copy(this.qSwing).multiply(head.restWorldQuat);
+      if (head.bone.parent) {
+        head.bone.parent.getWorldQuaternion(this.qParentWorld);
+        this.qTargetLocal.copy(this.qParentWorld).invert().multiply(this.qTargetWorld);
+      } else {
+        this.qTargetLocal.copy(this.qTargetWorld);
+      }
+      if (isFiniteQuat(this.qTargetLocal)) {
+        head.bone.quaternion.slerp(this.qTargetLocal, armAlpha);
+      }
+    }
+    void this.vUp;
   }
 
   public getMappedBoneWorldPosition(

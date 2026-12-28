@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { UPPER_BODY_JOINTS } from '../types/robot';
+import type { FusedHandFrame } from '../vision/multiCameraFusion';
 import type { PdTorqueController } from './pdTorqueController';
 import { RobotKinematicsTree } from './robotKinematics';
 import {
@@ -282,7 +283,10 @@ export class RobotModelManager {
     baseX: number,
     baseY: number,
     baseZ: number,
-    showRealHardwareGhost = false
+    showRealHardwareGhost = false,
+    frame: FusedHandFrame | null = null,
+    dtSec = 1 / 60,
+    testWaveEnabled = false
   ): void {
     const useGlb = this.glbHumanoid.loaded;
     this.glbHumanoid.root.visible = visible && useGlb;
@@ -297,7 +301,12 @@ export class RobotModelManager {
 
     if (useGlb) {
       this.glbHumanoid.root.position.set(baseX, 0, baseZ);
-      this.glbHumanoid.syncFromController(controller);
+      this.glbHumanoid.syncFromController(
+        controller,
+        frame,
+        dtSec,
+        testWaveEnabled
+      );
     }
 
     controller.kinematics.setBasePosition(baseX, baseY, baseZ);
