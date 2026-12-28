@@ -1,0 +1,212 @@
+/* Phase 21: Dark Matte Robotics Engineering Workstation Design Tokens
+ * Tailwind v3/v4 safe: uses standard CSS custom properties & semantic classes.
+ */
+:root {
+  /* Surfaces */
+  --bg-void: #090a0c;
+  --bg-chassis: #0f1115;
+  --bg-panel: #14171c;
+  --bg-elevated: #1b1f26;
+  --bg-control: #222730;
+
+  /* Hairline Borders (1px) */
+  --line-subtle: #232832;
+  --line-default: #2f3644;
+  --line-strong: #475266;
+
+  /* Ink */
+  --ink-primary: #e6eaf0;
+  --ink-secondary: #98a2b3;
+  --ink-muted: #5f697a;
+
+  /* Engineering Status Signals (10% accent budget) */
+  --sig-cyan: #22d3ee;
+  --sig-nominal: #10b981;
+  --sig-caution: #f59e0b;
+  --sig-critical: #ef4444;
+
+  /* Radii & Typography */
+  --radius-sharp: 2px;
+  --radius-panel: 4px;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+.hud-panel {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-panel);
+  color: var(--ink-primary);
+}
+
+.hud-overlay {
+  background-color: rgba(15, 17, 21, 0.92);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sharp);
+  backdrop-filter: blur(2px);
+  color: var(--ink-primary);
+}
+
+.hud-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.hud-value,
+.hud-kpi {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--ink-primary);
+}
+
+.hud-kpi {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sharp);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 5px 8px;
+  transition: background-color 75ms ease, border-color 75ms ease, color 75ms ease;
+  cursor: pointer;
+}
+
+.hud-btn:hover:not(:disabled) {
+  background-color: var(--bg-elevated);
+  border-color: var(--line-strong);
+  color: var(--ink-primary);
+}
+
+.hud-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hud-btn-active {
+  background-color: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.55);
+  color: var(--sig-cyan);
+}
+
+.hud-estop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background-color: rgba(239, 68, 68, 0.88);
+  border: 1px solid #f87171;
+  border-radius: var(--radius-sharp);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  padding: 6px 10px;
+  transition: background-color 75ms ease;
+  cursor: pointer;
+}
+
+.hud-estop:hover {
+  background-color: #ef4444;
+}
+
+.hud-badge-signal,
+.hud-badge-nominal,
+.hud-badge-caution,
+.hud-badge-critical {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sharp);
+  padding: 3px 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.hud-badge-signal {
+  background-color: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--sig-cyan);
+}
+
+.hud-badge-nominal {
+  background-color: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--sig-nominal);
+}
+
+.hud-badge-caution {
+  background-color: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--sig-caution);
+}
+
+.hud-badge-critical {
+  background-color: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: var(--sig-critical);
+}
+
+.hud-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  background: var(--line-default);
+  border-radius: 1px;
+  outline: none;
+}
+
+.hud-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 12px;
+  background: var(--sig-cyan);
+  border: 1px solid var(--bg-void);
+  border-radius: 1px;
+  cursor: pointer;
+}
+
+.hud-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.hud-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.hud-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hud-scroll::-webkit-scrollbar-thumb {
+  background: var(--line-default);
+  border-radius: 2px;
+}
+
+.hud-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+}

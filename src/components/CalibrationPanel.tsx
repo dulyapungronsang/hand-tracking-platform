@@ -110,6 +110,7 @@ export interface CalibrationPanelProps {
   onUpdateCameraTrim: (cameraId: string, trim: ManualCalibrationTrim) => void;
   onResetCameraCalibration: (cameraId: string) => void;
   onClearAllCalibrations: () => void;
+  embedded?: boolean;
 }
 
 interface CaptureProgress {
@@ -159,6 +160,7 @@ export default function CalibrationPanel({
   onUpdateCameraTrim,
   onResetCameraCalibration,
   onClearAllCalibrations,
+  embedded = false,
 }: CalibrationPanelProps) {
   const [expanded, setExpanded] = useState(true);
   const [calibrationMethod, setCalibrationMethod] =
@@ -940,7 +942,13 @@ export default function CalibrationPanel({
   ).length;
 
   return (
-    <section className="rounded border border-zinc-800 bg-zinc-900/50 font-mono">
+    <section
+      className={
+        embedded
+          ? 'w-full font-mono'
+          : 'rounded border border-zinc-800 bg-zinc-900/50 font-mono'
+      }
+    >
       {/* Collapsible Header */}
       <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2.5">
         <button

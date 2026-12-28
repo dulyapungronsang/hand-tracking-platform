@@ -25,6 +25,7 @@ export interface BiomechanicsTelemetryPanelProps {
   onExportSpecJson: () => void;
   onExportCsv: () => void;
   connectError: string | null;
+  embedded?: boolean;
 }
 
 function Sparkline({
@@ -85,6 +86,45 @@ function Sparkline({
   );
 }
 
+export function BiomechanicsSparklineGrid({
+  history,
+  wide = false,
+}: {
+  history: TelemetryHistorySample[];
+  wide?: boolean;
+}) {
+  return (
+    <div className={wide ? 'grid grid-cols-2 gap-2 md:grid-cols-4' : 'grid grid-cols-2 gap-1.5'}>
+      <Sparkline
+        label="Peak Tendon"
+        unit="N"
+        color="#2dd4bf"
+        values={history.map((s) => s.peakTendonTensionN)}
+      />
+      <Sparkline
+        label="Peak Torque"
+        unit="Nm"
+        color="#fbbf24"
+        values={history.map((s) => s.peakJointTorqueNm)}
+      />
+      <Sparkline
+        label="Mech vs Elec"
+        unit="W"
+        color="#34d399"
+        values={history.map((s) => s.mechanicalPowerW)}
+        secondaryValues={history.map((s) => s.electricalPowerW)}
+        secondaryColor="#a78bfa"
+      />
+      <Sparkline
+        label="Sim-Real Err"
+        unit="°"
+        color="#fb7185"
+        values={history.map((s) => s.simVsRealRmsDeg)}
+      />
+    </div>
+  );
+}
+
 const STATE_BADGE: Record<HardwareBridgeSnapshot['state'], string> = {
   DISCONNECTED: 'border-zinc-700 bg-zinc-900 text-zinc-400',
   CONNECTED_DISARMED: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
@@ -110,6 +150,7 @@ export default function BiomechanicsTelemetryPanel({
   onExportSpecJson,
   onExportCsv,
   connectError,
+  embedded = false,
 }: BiomechanicsTelemetryPanelProps) {
   const [open, setOpen] = useState(true);
   const [showStubModal, setShowStubModal] = useState(false);
@@ -141,7 +182,13 @@ export default function BiomechanicsTelemetryPanel({
 
   return (
     <>
-      <div className="pointer-events-auto w-72 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/92 font-mono shadow-xl backdrop-blur-md">
+      <div
+        className={
+          embedded
+            ? 'w-full overflow-hidden font-mono'
+            : 'pointer-events-auto w-72 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/92 font-mono shadow-xl backdrop-blur-md'
+        }
+      >
         <button
           type="button"
           onClick={() => setOpen((p) => !p)}

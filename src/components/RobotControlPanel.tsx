@@ -34,6 +34,7 @@ export interface RobotControlPanelProps {
   onTestImpact?: (side: 'L' | 'R') => void;
   onResetTableObjects?: () => void;
   onResetStandby: () => void;
+  embedded?: boolean;
 }
 
 export default function RobotControlPanel({
@@ -53,6 +54,7 @@ export default function RobotControlPanel({
   onTestImpact,
   onResetTableObjects,
   onResetStandby,
+  embedded = false,
 }: RobotControlPanelProps) {
   const [open, setOpen] = useState(true);
   const [muscleOpen, setMuscleOpen] = useState(true);
@@ -60,7 +62,13 @@ export default function RobotControlPanel({
   const [neuroOpen, setNeuroOpen] = useState(true);
 
   return (
-    <div className="pointer-events-auto w-72 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur-md">
+    <div
+      className={
+        embedded
+          ? 'w-full overflow-hidden font-mono'
+          : 'pointer-events-auto w-72 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur-md'
+      }
+    >
       <button
         type="button"
         onClick={() => setOpen((p) => !p)}

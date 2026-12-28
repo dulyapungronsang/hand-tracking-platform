@@ -168,6 +168,9 @@ interface DisplayWorkspaceProps extends AppProps {
   ) => void;
   onLocalDisplayFrame: (packet: HandFramePacket, isMirrored: boolean) => void;
   onRemoveLocalDisplayStream: () => void;
+  isSoloMode?: boolean;
+  onLeaveOrSwitchMode?: () => void;
+  topBanner?: React.ReactNode;
   sharedRoomProps?: {
     canConnectSharedRoom: boolean;
     roomState: SharedRoomState | null;
@@ -201,6 +204,9 @@ function TrackingWorkspace({
   onTriggerGroupCharucoBaScan,
   onLocalDisplayFrame,
   onRemoveLocalDisplayStream,
+  isSoloMode = false,
+  onLeaveOrSwitchMode,
+  topBanner,
   sharedRoomProps,
 }: DisplayWorkspaceProps) {
   const {
@@ -857,586 +863,396 @@ function TrackingWorkspace({
   const activeStreamEntry =
     streams.find((s) => s.cameraId === activeSourceCameraId) ?? null;
   const isFusedMode = sourceSelection.mode === 'FUSED';
+  const transportLabel =
+    streams.some((s) => s.transport === 'P2P')
+      ? 'P2P'
+      : streams.some((s) => !s.isLocal)
+        ? 'RELAY'
+        : 'LOCAL';
 
-  return (
-    <div className="flex-1 flex flex-col">
-      {/* Top Control Bar */}
-      <header className="border-b border-zinc-800/80 bg-[#0c0f16]/90 px-4 py-2.5 backdrop-blur-md">
-        <div className="mx-auto max-w-[1680px] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold tracking-wider text-zinc-100">
-              <span
-                className={`inline-block h-2 w-2 rounded-full ${
-                  activeStreamEntry?.status === 'ONLINE'
-                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
-                    : 'bg-zinc-600'
-                }`}
-              />
-              <span>DulyaIndustry</span>
-              <span className="rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-medium tracking-widest text-zinc-400">
-                STUDIO
-              </span>
-            </div>
-            <span
-              className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${statusMeta.badgeClass}`}
-            >
-              {statusMeta.label}
-            </span>
-          </div>
+  const camerasInspector = (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-zinc-800/80 pb-2 font-mono text-[9px]">
+        <span className={`rounded border px-1.5 py-0.5 ${statusMeta.badgeClass}`}>
+          {statusMeta.label}
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowBodyPose((p) => !p)}
+            className={`hud-btn py-1 text-[9px] ${showBodyPose ? 'hud-btn-active' : ''}`}
+          >
+            POSE
+          </button>
+          <button
+            type="button"
+            onClick={() => setSmoothingEnabled((p) => !p)}
+            className={`hud-btn py-1 text-[9px] ${smoothingEnabled ? 'hud-btn-active' : ''}`}
+          >
+            1€
+          </button>
+          <button
+            type="button"
+            onClick={toggleMirror}
+            className={`hud-btn py-1 text-[9px] ${isMirrored ? 'hud-btn-active' : ''}`}
+          >
+            MIR
+          </button>
+        </div>
+      </div>
 
-          {/* Local Detector & 3D Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            {(isRunning || isStarting) && (
-              <>
-                <label className="sr-only" htmlFor="camera-select">
-                  Local Camera Device
-                </label>
-                <select
-                  id="camera-select"
-                  value={selectedDeviceId}
-                  onChange={(e) => selectDevice(e.target.value)}
-                  disabled={isStarting}
-                  className="h-8 max-w-[180px] truncate rounded border border-zinc-700 bg-zinc-950 px-2.5 font-mono text-xs text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
-                >
-                  {devices.length === 0 ? (
-                    <option value="">Default Video Input</option>
-                  ) : (
-                    devices.map((device) => (
-                      <option key={device.deviceId} value={device.deviceId}>
-                        {device.label}
-                      </option>
-                    ))
-                  )}
-                </select>
-
-                <label className="sr-only" htmlFor="resolution-select">
-                  Resolution Preset
-                </label>
-                <select
-                  id="resolution-select"
-                  value={resolution}
-                  onChange={(e) =>
-                    selectResolution(e.target.value as ResolutionPresetId)
-                  }
-                  disabled={isStarting}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-950 px-2.5 font-mono text-xs text-zinc-200 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
-                >
-                  {Object.values(RESOLUTION_PRESETS).map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={toggleMirror}
-                  aria-pressed={isMirrored}
-                  className={`h-8 rounded border px-2.5 font-mono text-xs transition-colors ${
-                    isMirrored
-                      ? 'border-zinc-600 bg-zinc-800 text-zinc-100'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  MIRROR: {isMirrored ? 'ON' : 'OFF'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLocalTrackingMode((prev) =>
-                      prev === 'HANDS_ONLY'
-                        ? 'HANDS_AND_POSE'
-                        : prev === 'HANDS_AND_POSE'
-                          ? 'HOLISTIC_543'
-                          : 'HANDS_ONLY'
-                    )
-                  }
-                  className={`h-8 rounded border px-2.5 font-mono text-xs transition-colors ${
-                    localTrackingMode === 'HOLISTIC_543'
-                      ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
-                      : localTrackingMode === 'HANDS_AND_POSE'
-                        ? 'border-violet-500/50 bg-violet-500/15 text-violet-300'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  LOCAL:{' '}
-                  {localTrackingMode === 'HOLISTIC_543'
-                    ? 'HOLISTIC 543'
-                    : localTrackingMode === 'HANDS_AND_POSE'
-                      ? 'HANDS+POSE'
-                      : 'HANDS'}
-                </button>
-
-                {localTrackingMode === 'HOLISTIC_543' && (
-                  <button
-                    type="button"
-                    onClick={() => setLocalShowRoi((prev) => !prev)}
-                    aria-pressed={localShowRoi}
-                    className={`h-8 rounded border px-2 font-mono text-xs transition-colors ${
-                      localShowRoi
-                        ? 'border-pink-500/50 bg-pink-500/15 text-pink-300'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    ROI: {localShowRoi ? 'ON' : 'OFF'}
-                  </button>
-                )}
-              </>
+      {(isRunning || isStarting) && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800/80 pb-2 font-mono text-[9px]">
+          <select
+            aria-label="Local Camera Device"
+            value={selectedDeviceId}
+            onChange={(e) => selectDevice(e.target.value)}
+            disabled={isStarting}
+            className="min-w-0 flex-1 truncate rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[9px] text-zinc-200"
+          >
+            {devices.length === 0 ? (
+              <option value="">Default Video Input</option>
+            ) : (
+              devices.map((device) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label}
+                </option>
+              ))
             )}
-
+          </select>
+          <select
+            aria-label="Resolution Preset"
+            value={resolution}
+            onChange={(e) =>
+              selectResolution(e.target.value as ResolutionPresetId)
+            }
+            disabled={isStarting}
+            className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[9px] text-zinc-200"
+          >
+            {Object.values(RESOLUTION_PRESETS).map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() =>
+              setLocalTrackingMode((prev) =>
+                prev === 'HANDS_ONLY'
+                  ? 'HANDS_AND_POSE'
+                  : prev === 'HANDS_AND_POSE'
+                    ? 'HOLISTIC_543'
+                    : 'HANDS_ONLY'
+              )
+            }
+            className="hud-btn py-1 text-[8px]"
+          >
+            {localTrackingMode === 'HOLISTIC_543'
+              ? 'HOLISTIC 543'
+              : localTrackingMode === 'HANDS_AND_POSE'
+                ? 'H+POSE'
+                : 'HANDS'}
+          </button>
+          {localTrackingMode === 'HOLISTIC_543' && (
             <button
               type="button"
-              onClick={() => setShowBodyPose((prev) => !prev)}
-              aria-pressed={showBodyPose}
-              className={`h-8 rounded border px-2.5 font-mono text-xs transition-colors ${
-                showBodyPose
-                  ? 'border-violet-500/40 bg-violet-500/15 text-violet-300'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-              }`}
+              onClick={() => setLocalShowRoi((prev) => !prev)}
+              className={`hud-btn py-1 text-[8px] ${localShowRoi ? 'hud-btn-active' : ''}`}
             >
-              3D POSE: {showBodyPose ? 'ON' : 'OFF'}
+              ROI
             </button>
+          )}
+        </div>
+      )}
 
-            <button
-              type="button"
-              onClick={() => setSmoothingEnabled((prev) => !prev)}
-              aria-pressed={smoothingEnabled}
-              className={`h-8 rounded border px-2.5 font-mono text-xs transition-colors ${
-                smoothingEnabled
-                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              1€ FILTER: {smoothingEnabled ? 'ON' : 'OFF'}
-            </button>
+      <CameraStreamsPanel
+        embedded
+        streams={streams}
+        activeSourceCameraId={activeSourceCameraId}
+        contributingCameras={fusedSummary.contributingCameras}
+        sourceSelection={sourceSelection}
+        onSelectSource={onSelectSource}
+        localDetectorEnabled={isRunning || isStarting}
+        onToggleLocalDetector={handleToggleLocalDetector}
+      />
 
-            <button
-              type="button"
-              onClick={() => setResetSignal((n) => n + 1)}
-              className="h-8 rounded border border-zinc-700 bg-zinc-900 px-2.5 font-mono text-xs text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
-            >
-              RESET SCENE
-            </button>
+      <CalibrationPanel
+        embedded
+        streams={streams}
+        streamEntriesRef={streamEntriesRef}
+        referenceCameraId={effectiveReferenceCameraId}
+        onChangeReferenceCamera={handleChangeReferenceCamera}
+        calibrations={calibrations}
+        contributingCameras={fusedSummary.contributingCameras}
+        meanTriangulationErrorMeters={fusedSummary.meanTriangulationErrorMeters}
+        triangulationEnabled={triangulationEnabled}
+        onToggleTriangulation={() => setTriangulationEnabled((prev) => !prev)}
+        ikEnabled={ikEnabled}
+        onToggleIK={() => setIkEnabled((prev) => !prev)}
+        undistortEnabled={undistortEnabled}
+        onToggleUndistort={() => setUndistortEnabled((prev) => !prev)}
+        phase13Settings={phase13Settings}
+        onUpdatePhase13Settings={setPhase13Settings}
+        syncTelemetry={fusedSummary.syncTelemetry}
+        phase14Settings={phase14Settings}
+        onUpdatePhase14Settings={setPhase14Settings}
+        boneCaptureStatus={boneCaptureStatus}
+        boneLengthDriftMm={boneLengthDriftMm}
+        onStartTPoseCalibrate={() => {
+          boneCalibratorRef.current.startCapture(performance.now());
+          setBoneCaptureStatus(
+            boneCalibratorRef.current.getStatus(performance.now())
+          );
+        }}
+        onResetBoneProfile={() => {
+          const def = boneCalibratorRef.current.resetProfile();
+          setPhase14Settings((prev) => ({ ...prev, boneProfile: def }));
+          setBoneCaptureStatus(null);
+        }}
+        onSnapFloorToFeet={() => {
+          const pose = fusedFrameRef.current?.pose3D;
+          if (!pose) return;
+          const updated = boneCalibratorRef.current.snapFloorToFeet(
+            pose.landmarks3D
+          );
+          setPhase14Settings((prev) => ({ ...prev, boneProfile: updated }));
+        }}
+        onSetFloorY={(fy) => {
+          const updated = boneCalibratorRef.current.setFloorY(fy);
+          setPhase14Settings((prev) => ({ ...prev, boneProfile: updated }));
+        }}
+        onTriggerGroupCharucoBaScan={onTriggerGroupCharucoBaScan}
+        latestRemoteCharucoObs={latestRemoteCharucoObs}
+        localVideoRef={videoRef}
+        localCameraRunning={isRunning}
+        onLocalMarkerCorners={(corners) => {
+          localMarkerCornersRef.current = corners;
+        }}
+        onTriggerGroupMarkerScan={onTriggerGroupMarkerScan}
+        onSaveArucoCalibration={handleSaveArucoCalibration}
+        sourceSelection={sourceSelection}
+        onSelectSource={onSelectSource}
+        debugOverlay={debugCalibrationOverlay}
+        onToggleDebugOverlay={() => setDebugCalibrationOverlay((prev) => !prev)}
+        videoAspect={videoAspect}
+        onSaveCalibrations={handleSaveCalibrations}
+        onUpdateCameraTrim={handleUpdateCameraTrim}
+        onResetCameraCalibration={handleResetCameraCalibration}
+        onClearAllCalibrations={handleClearAllCalibrations}
+      />
 
+      <div className="border-t border-zinc-800/80 pt-2 font-mono text-[9px] text-[var(--ink-secondary)]">
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="rounded bg-zinc-900/70 px-2 py-1">
+            <div className="text-[8px] text-zinc-500">FEED FPS</div>
+            <div className="hud-value text-xs font-semibold">
+              {activeStreamEntry ? activeStreamEntry.fps : '—'}
+            </div>
+          </div>
+          <div className="rounded bg-zinc-900/70 px-2 py-1">
+            <div className="text-[8px] text-zinc-500">RX PAYLOAD</div>
+            <div className="hud-value text-[10px] font-semibold text-emerald-300">
+              {rxTelemetry.bandwidthKBps.toFixed(1)} KB/s
+            </div>
+          </div>
+          <div className="rounded bg-zinc-900/70 px-2 py-1">
+            <div className="text-[8px] text-zinc-500">GRAB</div>
+            <div className={`text-[10px] font-semibold ${grabMeta.textClass}`}>
+              {grabState}
+            </div>
+          </div>
+          <div className="rounded bg-zinc-900/70 px-2 py-1">
+            <div className="text-[8px] text-zinc-500">LOCAL</div>
+            <div className="hud-value text-[10px] font-semibold">
+              {isRunning ? `${hud.fps}fps` : 'OFF'}
+            </div>
+          </div>
+        </div>
+        <div className="mt-2 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setResetSignal((n) => n + 1)}
+            className="hud-btn py-1 text-[9px]"
+          >
+            RESET SCENE
+          </button>
+          <button
+            type="button"
+            onClick={() => setInspectorOpen((p) => !p)}
+            className="hud-btn py-1 text-[9px]"
+          >
+            {inspectorOpen ? 'HIDE JSON' : 'RAW JSON'}
+          </button>
+        </div>
+        {inspectorOpen && (
+          <div className="mt-1.5 space-y-1">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setInspectorTab((t) => (t === 'FRAME' ? 'SANDBOX' : 'FRAME'))
+                }
+                className="hud-btn py-0.5 text-[8px]"
+              >
+                {inspectorTab}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectorPaused((p) => !p)}
+                className="hud-btn py-0.5 text-[8px]"
+              >
+                {inspectorPaused ? 'RESUME' : 'PAUSE'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyJson()}
+                className="hud-btn py-0.5 text-[8px]"
+              >
+                {copied ? 'OK' : 'COPY'}
+              </button>
+            </div>
+            <pre className="hud-scroll max-h-40 overflow-auto rounded bg-zinc-950 p-2 text-[9px] text-zinc-300">
+              {sampledJson}
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const viewportOverlay = (
+    <>
+      {cameraError && (
+        <div className="hud-overlay absolute left-3 top-14 z-20 max-w-sm border-rose-500/50 px-3 py-2 font-mono text-[10px] text-rose-200">
+          <div className="font-semibold">LOCAL_CAMERA_ERROR</div>
+          <div className="mt-0.5 text-rose-300">{cameraError}</div>
+        </div>
+      )}
+      {!isRunning && !isStarting && streams.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
+          <div className="hud-panel pointer-events-auto flex flex-col items-center gap-2.5 px-6 py-5 text-center font-mono">
+            <div className="text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
+              DulyaIndustry Workstation
+            </div>
+            <div className="max-w-xs text-[10px] text-[var(--ink-secondary)]">
+              กดปุ่มด้านล่างเพื่อเปิดกล้องและเริ่มใช้งานทันที
+            </div>
             <button
               type="button"
               onClick={handleToggleLocalDetector}
-              disabled={isStarting}
-              className={`h-8 rounded border px-3.5 font-mono text-xs font-semibold transition-colors disabled:opacity-50 ${
-                isRunning
-                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
-                  : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-              }`}
+              className="hud-btn hud-btn-active px-4 py-2 text-[11px]"
             >
-              {isStarting
-                ? 'STARTING LOCAL...'
-                : isRunning
-                  ? 'LOCAL DETECTOR: ON'
-                  : 'LOCAL DETECTOR: OFF'}
+              ▶ START CAMERA
             </button>
           </div>
         </div>
-      </header>
+      )}
+      {hud.modelError && (
+        <div className="hud-overlay absolute right-3 top-3 z-20 max-w-sm border-rose-500/50 px-3 py-2 font-mono text-[10px] text-rose-300">
+          MODEL_LOAD_ERROR: {hud.modelError}
+        </div>
+      )}
+      <div className="hud-overlay pointer-events-none absolute bottom-3 right-3 z-10 px-2 py-1 font-mono text-[9px] text-[var(--ink-secondary)]">
+        {isFusedMode
+          ? `FUSED ${fusedSummary.contributingCameras.length}/${fusedSummary.activeCameraCount}`
+          : activeStreamEntry
+            ? activeStreamEntry.label
+            : 'NO FEED'}{' '}
+        · GRAB: <span className={grabMeta.textClass}>{grabState}</span>
+      </div>
+    </>
+  );
 
-      {/* Workspace Body: full-height fixed 3D viewport + scrollable right inspector on desktop */}
-      <main className="mx-auto w-full max-w-[1680px] flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-3.5 lg:h-[calc(100vh-108px)] lg:overflow-hidden">
-        {/* Left: Primary 3D Physics Stage + Collapsible Local 2D Camera PiP */}
-        <section className="relative min-h-[500px] lg:min-h-0 lg:h-full overflow-hidden rounded-lg border border-zinc-800/85 bg-[#07090e] shadow-[0_0_0_1px_rgba(255,255,255,0.02)]">
-          <Scene3D
-            frameStream={frameStream}
-            streamEntriesRef={streamEntriesRef}
-            calibrationsRef={calibrationsRef}
-            referenceCameraId={effectiveReferenceCameraId}
-            sourceMode={sourceSelection.mode}
-            debugCalibrationOverlay={debugCalibrationOverlay}
-            showBodyPose={showBodyPose}
-            triangulationEnabled={triangulationEnabled}
-            ikEnabled={ikEnabled}
-            undistortEnabled={undistortEnabled}
-            temporalSyncRef={temporalSyncRef}
-            phase13Settings={phase13Settings}
-            phase14Settings={phase14Settings}
-            boneCalibratorRef={boneCalibratorRef}
-            fusedFrameRef={fusedFrameRef}
-            sandboxSnapshotGetterRef={sandboxSnapshotGetterRef}
-            sharedBridge={sharedRoomProps?.sharedBridge}
-            isMirrored={isMirrored}
-            videoAspect={videoAspect}
-            smoothingEnabled={smoothingEnabled}
-            resetSignal={resetSignal}
-            onGrabStateChange={setGrabState}
-          />
-
-          {/* Top-left 3D Interaction & Active Source Pill */}
-          <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded border px-2.5 py-1 font-mono text-[11px] font-semibold backdrop-blur ${grabMeta.badgeClass}`}
-            >
-              GRAB: {grabState}
-            </span>
-            <span className="rounded border border-zinc-800 bg-zinc-950/85 px-2.5 py-1 font-mono text-[10px] text-zinc-300 backdrop-blur">
-              FEED:{' '}
-              <strong className="text-emerald-300">
-                {isFusedMode
-                  ? `FUSED (${fusedSummary.contributingCameras.length}/${fusedSummary.activeCameraCount} CAMS)`
-                  : activeStreamEntry
-                    ? activeStreamEntry.label
-                    : 'NONE'}
-              </strong>{' '}
-              ({sourceSelection.mode})
-            </span>
-          </div>
-
-          {/* Camera / Model Error Banner */}
-          {cameraError && (
-            <div className="absolute left-3 right-3 top-12 z-20 max-w-md rounded border border-rose-500/40 bg-rose-950/85 px-3.5 py-2.5 font-mono text-xs text-rose-200 backdrop-blur">
-              <div className="font-semibold">LOCAL_CAMERA_ERROR</div>
-              <div className="mt-0.5 text-rose-300">{cameraError}</div>
-            </div>
-          )}
-
-          {/* Easy 1-Click Start Camera CTA when no camera is active */}
-          {!isRunning && !isStarting && streams.length === 0 && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
-              <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-6 py-5 text-center font-mono shadow-2xl backdrop-blur">
-                <div className="text-sm font-semibold text-zinc-100">
-                  DulyaIndustry 3D Tracking
-                </div>
-                <div className="max-w-xs text-[11px] text-zinc-400">
-                  กดปุ่มด้านล่างเพื่อเปิดกล้องและเริ่มใช้งานทันที ไม่ต้องสมัครหรือต่อเซิร์ฟเวอร์
-                </div>
-                <button
-                  type="button"
-                  onClick={handleToggleLocalDetector}
-                  className="rounded-md border border-emerald-400/70 bg-emerald-500/20 px-5 py-2.5 text-xs font-bold tracking-wide text-emerald-200 shadow-lg transition hover:bg-emerald-500/35"
-                >
-                  ▶ เปิดกล้องเริ่มใช้งาน (START CAMERA)
-                </button>
-              </div>
-            </div>
-          )}
-
-          {hud.modelError && (
-            <div className="absolute right-3 top-3 z-20 max-w-sm rounded border border-rose-500/40 bg-zinc-950/90 px-3 py-2 font-mono text-xs text-rose-300">
-              MODEL_LOAD_ERROR: {hud.modelError}
-            </div>
-          )}
-
-          {/* Collapsible Local Detector PiP (visible when Local Detector is active; video stays mounted) */}
-          <div
-            className={
-              isRunning || isStarting
-                ? 'absolute bottom-3 left-3 z-10 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 shadow-xl backdrop-blur'
-                : 'pointer-events-none absolute bottom-0 left-0 h-px w-px overflow-hidden opacity-0'
-            }
-          >
-            <div className="flex items-center justify-between gap-4 border-b border-zinc-800 px-2.5 py-1.5">
-              <span className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ${
-                    isRunning ? 'bg-emerald-400' : 'bg-zinc-600'
-                  }`}
-                />
-                <span>LOCAL DETECTOR PiP</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setPipOpen((prev) => !prev)}
-                aria-expanded={pipOpen}
-                className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-zinc-500 hover:text-zinc-100"
-              >
-                {pipOpen ? 'HIDE' : 'SHOW'}
-              </button>
-            </div>
-
-            <div
-              className={
-                pipOpen && (isRunning || isStarting)
-                  ? 'relative aspect-[4/3] w-56 sm:w-64 bg-black'
-                  : 'pointer-events-none h-px w-px overflow-hidden opacity-0'
-              }
-            >
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className={`h-full w-full object-contain ${
-                  isMirrored ? '-scale-x-100' : ''
-                } ${isRunning ? 'opacity-100' : 'opacity-0'}`}
-              />
-              <canvas
-                ref={canvasRef}
-                className="pointer-events-none absolute inset-0 h-full w-full"
-              />
-
-              {pipOpen && !isRunning && (
-                <div className="absolute inset-0 flex items-center justify-center p-3 text-center font-mono text-[10px] text-zinc-500">
-                  {isStarting ? 'STARTING STREAM...' : 'LOCAL CAM OFF'}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Desktop Keyboard Shortcut Hint Strip */}
-          <div className="pointer-events-none hidden lg:flex absolute bottom-3 left-1/2 -translate-x-1/2 z-10 items-center gap-2.5 rounded-full border border-zinc-800/80 bg-[#0b0e14]/80 px-3 py-1 font-mono text-[10px] text-zinc-400 backdrop-blur-md">
-            <span><kbd className="text-zinc-200">C</kbd> Cam</span>
-            <span className="text-zinc-700">·</span>
-            <span><kbd className="text-zinc-200">R</kbd> Reset</span>
-            <span className="text-zinc-700">·</span>
-            <span><kbd className="text-zinc-200">M</kbd> Mirror</span>
-            <span className="text-zinc-700">·</span>
-            <span><kbd className="text-zinc-200">F</kbd> Filter</span>
-            <span className="text-zinc-700">·</span>
-            <span><kbd className="text-zinc-200">P</kbd> Pose</span>
-            <span className="text-zinc-700">·</span>
-            <span><kbd className="text-zinc-200">H</kbd> PiP</span>
-          </div>
-        </section>
-
-        {/* Right: Independently Scrollable Pro Inspector Sidebar */}
-        <aside className="flex flex-col gap-3.5 lg:h-full lg:overflow-y-auto lg:pr-1">
-          {sharedRoomProps && (
-            <SharedRoomPanel
-              canConnectSharedRoom={sharedRoomProps.canConnectSharedRoom}
-              roomState={sharedRoomProps.roomState}
-              inSharedRoom={sharedRoomProps.inSharedRoom}
-              isHost={sharedRoomProps.isHost}
-              myAccountId={sharedRoomProps.myAccountId}
-              busy={sharedRoomProps.busy}
-              error={sharedRoomProps.error}
-              onClearError={sharedRoomProps.onClearError}
-              onCreateRoom={sharedRoomProps.onCreateRoom}
-              onJoinRoom={sharedRoomProps.onJoinRoom}
-              onLeaveRoom={sharedRoomProps.onLeaveRoom}
-            />
-          )}
-
-          <CameraStreamsPanel
-            streams={streams}
-            activeSourceCameraId={activeSourceCameraId}
-            contributingCameras={fusedSummary.contributingCameras}
-            sourceSelection={sourceSelection}
-            onSelectSource={onSelectSource}
-            localDetectorEnabled={isRunning || isStarting}
-            onToggleLocalDetector={handleToggleLocalDetector}
-          />
-
-          <CalibrationPanel
-            streams={streams}
-            streamEntriesRef={streamEntriesRef}
-            referenceCameraId={effectiveReferenceCameraId}
-            onChangeReferenceCamera={handleChangeReferenceCamera}
-            calibrations={calibrations}
-            contributingCameras={fusedSummary.contributingCameras}
-            meanTriangulationErrorMeters={
-              fusedSummary.meanTriangulationErrorMeters
-            }
-            triangulationEnabled={triangulationEnabled}
-            onToggleTriangulation={() =>
-              setTriangulationEnabled((prev) => !prev)
-            }
-            ikEnabled={ikEnabled}
-            onToggleIK={() => setIkEnabled((prev) => !prev)}
-            undistortEnabled={undistortEnabled}
-            onToggleUndistort={() => setUndistortEnabled((prev) => !prev)}
-            phase13Settings={phase13Settings}
-            onUpdatePhase13Settings={setPhase13Settings}
-            syncTelemetry={fusedSummary.syncTelemetry}
-            phase14Settings={phase14Settings}
-            onUpdatePhase14Settings={setPhase14Settings}
-            boneCaptureStatus={boneCaptureStatus}
-            boneLengthDriftMm={boneLengthDriftMm}
-            onStartTPoseCalibrate={() => {
-              boneCalibratorRef.current.startCapture(performance.now());
-              setBoneCaptureStatus(
-                boneCalibratorRef.current.getStatus(performance.now())
-              );
-            }}
-            onResetBoneProfile={() => {
-              const def = boneCalibratorRef.current.resetProfile();
-              setPhase14Settings((prev) => ({ ...prev, boneProfile: def }));
-              setBoneCaptureStatus(null);
-            }}
-            onSnapFloorToFeet={() => {
-              const pose = fusedFrameRef.current?.pose3D;
-              if (!pose) return;
-              const updated = boneCalibratorRef.current.snapFloorToFeet(
-                pose.landmarks3D
-              );
-              setPhase14Settings((prev) => ({ ...prev, boneProfile: updated }));
-            }}
-            onSetFloorY={(fy) => {
-              const updated = boneCalibratorRef.current.setFloorY(fy);
-              setPhase14Settings((prev) => ({ ...prev, boneProfile: updated }));
-            }}
-            onTriggerGroupCharucoBaScan={onTriggerGroupCharucoBaScan}
-            latestRemoteCharucoObs={latestRemoteCharucoObs}
-            localVideoRef={videoRef}
-            localCameraRunning={isRunning}
-            onLocalMarkerCorners={(corners) => {
-              localMarkerCornersRef.current = corners;
-            }}
-            onTriggerGroupMarkerScan={onTriggerGroupMarkerScan}
-            onSaveArucoCalibration={handleSaveArucoCalibration}
-            sourceSelection={sourceSelection}
-            onSelectSource={onSelectSource}
-            debugOverlay={debugCalibrationOverlay}
-            onToggleDebugOverlay={() =>
-              setDebugCalibrationOverlay((prev) => !prev)
-            }
-            videoAspect={videoAspect}
-            onSaveCalibrations={handleSaveCalibrations}
-            onUpdateCameraTrim={handleUpdateCameraTrim}
-            onResetCameraCalibration={handleResetCameraCalibration}
-            onClearAllCalibrations={handleClearAllCalibrations}
-          />
-
-          {/* Performance & Interaction HUD */}
-          <section className="rounded border border-zinc-800 bg-zinc-900/50 p-3.5">
-            <div className="mb-3 flex items-center justify-between border-b border-zinc-800 pb-2">
-              <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                Display & Local Diagnostics
-              </h2>
-              <button
-                type="button"
-                onClick={() => setResetSignal((n) => n + 1)}
-                className="rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-zinc-500 hover:text-zinc-100"
-              >
-                RESET SCENE
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 font-mono">
-              <div className="rounded border border-zinc-800/90 bg-zinc-950 p-2.5">
-                <div className="text-[10px] text-zinc-500">ACTIVE FEED FPS</div>
-                <div className="mt-0.5 text-lg font-semibold text-zinc-100">
-                  {activeStreamEntry ? activeStreamEntry.fps : '—'}
-                </div>
-              </div>
-
-              <div className="rounded border border-zinc-800/90 bg-zinc-950 p-2.5">
-                <div className="text-[10px] text-zinc-500">FEED LATENCY</div>
-                <div className="mt-0.5 text-lg font-semibold text-zinc-100">
-                  {activeStreamEntry
-                    ? activeStreamEntry.isLocal
-                      ? '0 ms'
-                      : `${activeStreamEntry.latencyMs.toFixed(1)} ms`
-                    : '—'}
-                </div>
-              </div>
-
-              <div className="rounded border border-zinc-800/90 bg-zinc-950 p-2.5">
-                <div className="text-[10px] text-zinc-500">ACTIVE HANDS</div>
-                <div className="mt-0.5 text-lg font-semibold text-emerald-400">
-                  {isFusedMode
-                    ? `${fusedSummary.handCount} / 2`
-                    : activeStreamEntry
-                      ? `${activeStreamEntry.handCount} / 2`
-                      : '0 / 2'}
-                </div>
-              </div>
-
-              <div className="rounded border border-zinc-800/90 bg-zinc-950 p-2.5">
-                <div className="text-[10px] text-zinc-500">GRAB STATE</div>
-                <div className={`mt-0.5 text-sm font-semibold ${grabMeta.textClass}`}>
-                  {grabState}
-                </div>
-              </div>
-            </div>
-
-            <dl className="mt-3 space-y-1.5 border-t border-zinc-800 pt-2.5 font-mono text-[11px]">
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">NET RX PAYLOAD</dt>
-                <dd className="text-emerald-300">
-                  {rxTelemetry.bytesPerFrame > 0
-                    ? `${rxTelemetry.bytesPerFrame} B/f · ${rxTelemetry.bandwidthKBps.toFixed(1)} KB/s`
-                    : '0 B/f · 0.0 KB/s'}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">LOCAL INFERENCE</dt>
-                <dd className="text-zinc-300">
-                  {isRunning
-                    ? `${hud.fps} fps · ${hud.latencyMs.toFixed(1)} ms`
-                    : 'OFF'}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-zinc-500">ONE-EURO FILTER</dt>
-                <dd className="text-zinc-300">
-                  {smoothingEnabled ? 'ENABLED' : 'BYPASSED'}
-                </dd>
-              </div>
-            </dl>
-          </section>
-
-          {/* Collapsible HandFramePacket Raw JSON Inspector */}
-          <section className="flex flex-1 flex-col rounded border border-zinc-800 bg-zinc-900/50">
-            <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2.5">
-              <button
-                type="button"
-                onClick={() => setInspectorOpen((prev) => !prev)}
-                aria-expanded={inspectorOpen}
-                className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-zinc-300 hover:text-zinc-100"
-              >
-                <span className="text-zinc-500">
-                  {inspectorOpen ? '▼' : '▶'}
-                </span>
-                <span>
-                  {isFusedMode ? 'FusedHandFrame JSON' : 'HandFramePacket JSON'}
-                </span>
-              </button>
-
-              {inspectorOpen && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setInspectorTab((t) =>
-                        t === 'FRAME' ? 'SANDBOX' : 'FRAME'
-                      )
-                    }
-                    className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300 hover:bg-cyan-500/20"
-                  >
-                    {inspectorTab === 'SANDBOX' ? 'SANDBOX SNAP' : 'HAND FRAME'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInspectorPaused((p) => !p)}
-                    className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                      inspectorPaused
-                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                        : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-zinc-600'
-                    }`}
-                  >
-                    {inspectorPaused ? 'RESUME' : 'PAUSE'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyJson()}
-                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-zinc-600"
-                  >
-                    {copied ? 'COPIED' : 'COPY'}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {inspectorOpen ? (
-              <pre className="max-h-[360px] flex-1 overflow-auto bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
-                {sampledJson}
-              </pre>
-            ) : (
-              <div className="px-3.5 py-3 font-mono text-[11px] text-zinc-500">
-                Collapsed (5 Hz sampled readout paused to preserve frame budget).
-              </div>
-            )}
-          </section>
-        </aside>
-      </main>
+  const pipSlot = (
+    <div
+      className={
+        isRunning || isStarting
+          ? 'hud-overlay overflow-hidden'
+          : 'pointer-events-none h-px w-px overflow-hidden opacity-0'
+      }
+    >
+      <div
+        className={
+          pipOpen && (isRunning || isStarting)
+            ? 'relative aspect-[4/3] w-[220px] bg-black'
+            : 'pointer-events-none h-px w-px overflow-hidden opacity-0'
+        }
+      >
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          className={`h-full w-full object-contain ${
+            isMirrored ? '-scale-x-100' : ''
+          } ${isRunning ? 'opacity-100' : 'opacity-0'}`}
+        />
+        <canvas
+          ref={canvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+      </div>
     </div>
+  );
+
+  void setPipOpen;
+
+  return (
+    <Scene3D
+      frameStream={frameStream}
+      streamEntriesRef={streamEntriesRef}
+      calibrationsRef={calibrationsRef}
+      referenceCameraId={effectiveReferenceCameraId}
+      sourceMode={sourceSelection.mode}
+      debugCalibrationOverlay={debugCalibrationOverlay}
+      showBodyPose={showBodyPose}
+      triangulationEnabled={triangulationEnabled}
+      ikEnabled={ikEnabled}
+      undistortEnabled={undistortEnabled}
+      temporalSyncRef={temporalSyncRef}
+      phase13Settings={phase13Settings}
+      phase14Settings={phase14Settings}
+      boneCalibratorRef={boneCalibratorRef}
+      fusedFrameRef={fusedFrameRef}
+      sandboxSnapshotGetterRef={sandboxSnapshotGetterRef}
+      sharedBridge={sharedRoomProps?.sharedBridge}
+      isMirrored={isMirrored}
+      videoAspect={videoAspect}
+      smoothingEnabled={smoothingEnabled}
+      resetSignal={resetSignal}
+      onGrabStateChange={setGrabState}
+      workstationConfig={{
+        groupCode,
+        isSoloMode,
+        cameraCount: streams.length,
+        transportLabel,
+        latencyMs: activeStreamEntry ? activeStreamEntry.latencyMs : 0,
+        localCamActive: isRunning || isStarting,
+        onToggleLocalCam: handleToggleLocalDetector,
+        onLeaveOrSwitchMode: onLeaveOrSwitchMode ?? (() => {}),
+        topBanner,
+        camerasInspector,
+        sharedRoomInspector: sharedRoomProps ? (
+          <SharedRoomPanel
+            embedded
+            canConnectSharedRoom={sharedRoomProps.canConnectSharedRoom}
+            roomState={sharedRoomProps.roomState}
+            inSharedRoom={sharedRoomProps.inSharedRoom}
+            isHost={sharedRoomProps.isHost}
+            myAccountId={sharedRoomProps.myAccountId}
+            busy={sharedRoomProps.busy}
+            error={sharedRoomProps.error}
+            onClearError={sharedRoomProps.onClearError}
+            onCreateRoom={sharedRoomProps.onCreateRoom}
+            onJoinRoom={sharedRoomProps.onJoinRoom}
+            onLeaveRoom={sharedRoomProps.onLeaveRoom}
+          />
+        ) : undefined,
+        viewportOverlay,
+        pipSlot,
+      }}
+    />
   );
 }
 
@@ -1697,14 +1513,6 @@ export default function App(props: AppProps) {
     setRoleBusy(false);
   };
 
-  const handleReleaseDisplay = async () => {
-    if (!socketConnRef.current || roleBusy) return;
-    setRoleBusy(true);
-    setRoleNotice(null);
-    await socketConnRef.current.releaseDisplay();
-    setRoleBusy(false);
-  };
-
   const handleCopyGroupCode = async () => {
     if (!groupState) return;
     try {
@@ -1751,32 +1559,14 @@ export default function App(props: AppProps) {
   if (soloMode) {
     return (
       <ErrorBoundary>
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
-        {insecureBanner}
-        <div className="border-b border-zinc-800 bg-zinc-950 px-4 py-2">
-          <div className="mx-auto max-w-7xl flex flex-wrap items-center justify-between gap-2.5 font-mono text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="flex items-center gap-1.5 text-emerald-300 font-semibold">
-                <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
-                <span>DulyaIndustry · SOLO MODE (ไม่ต้องต่อเซิร์ฟเวอร์)</span>
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                removeLocalDisplayStream();
-                setSoloMode(false);
-              }}
-              className="rounded border border-cyan-500/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/25"
-            >
-              เชื่อมต่อหลายเครื่อง / มือถือ →
-            </button>
-          </div>
-        </div>
-
         <TrackingWorkspace
           groupCode="SOLO_LOCAL"
+          isSoloMode
+          onLeaveOrSwitchMode={() => {
+            removeLocalDisplayStream();
+            setSoloMode(false);
+          }}
+          topBanner={insecureBanner}
           streamEntriesRef={streamEntriesRef}
           temporalSyncRef={temporalSyncRef}
           frameStream={displayFrameStream}
@@ -1789,7 +1579,6 @@ export default function App(props: AppProps) {
           onLocalDisplayFrame={ingestLocalDisplayFrame}
           onRemoveLocalDisplayStream={removeLocalDisplayStream}
         />
-      </div>
       </ErrorBoundary>
     );
   }
@@ -1834,10 +1623,51 @@ export default function App(props: AppProps) {
   const displayInGrace =
     groupState.displayAccountId !== null && onlineDisplays === 0;
 
+  if (myRole === 'DISPLAY') {
+    return (
+      <ErrorBoundary>
+        <TrackingWorkspace
+          groupCode={groupState.groupCode}
+          topBanner={insecureBanner}
+          onLeaveOrSwitchMode={() => void handleLeaveGroup()}
+          streamEntriesRef={streamEntriesRef}
+          temporalSyncRef={temporalSyncRef}
+          frameStream={displayFrameStream}
+          onFramePacket={props.onFramePacket}
+          streams={streamsSnapshot}
+          activeSourceCameraId={activeSourceCameraId}
+          sourceSelection={sourceSelection}
+          onSelectSource={setSourceSelection}
+          rxTelemetry={displayRxTelemetry}
+          remoteMarkerPoseEvent={remoteMarkerPoseEvent}
+          onTriggerGroupMarkerScan={triggerGroupMarkerScan}
+          latestRemoteCharucoObs={latestRemoteCharucoObs}
+          onTriggerGroupCharucoBaScan={triggerGroupCharucoBaScan}
+          onLocalDisplayFrame={ingestLocalDisplayFrame}
+          onRemoveLocalDisplayStream={removeLocalDisplayStream}
+          sharedRoomProps={{
+            canConnectSharedRoom: socketConnected && myRole === 'DISPLAY',
+            roomState: sharedRoom.roomState,
+            inSharedRoom: sharedRoom.inSharedRoom,
+            isHost: sharedRoom.isHost,
+            myAccountId: currentAccountId,
+            busy: sharedRoom.busy,
+            error: sharedRoom.error,
+            onClearError: sharedRoom.clearError,
+            onCreateRoom: sharedRoom.createRoom,
+            onJoinRoom: sharedRoom.joinRoom,
+            onLeaveRoom: sharedRoom.leaveRoom,
+            sharedBridge: sharedRoom.sharedBridge,
+          }}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       {insecureBanner}
-      {/* Phase 3 Group Status & Role Lock Top Bar */}
+      {/* Phase 3 Group Status & Role Lock Top Bar (DETECTOR) */}
       <div className="border-b border-zinc-800 bg-zinc-950 px-4 py-2">
         <div className="mx-auto max-w-7xl flex flex-wrap items-center justify-between gap-2.5 font-mono text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1871,13 +1701,7 @@ export default function App(props: AppProps) {
               </button>
             </div>
 
-            <span
-              className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${
-                myRole === 'DISPLAY'
-                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                  : 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
-              }`}
-            >
+            <span className="rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-300">
               ROLE: {myRole} ({authSession.account.username})
             </span>
 
@@ -1893,18 +1717,7 @@ export default function App(props: AppProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            {myRole === 'DISPLAY' && (
-              <button
-                type="button"
-                disabled={roleBusy || !socketConnected}
-                onClick={() => void handleReleaseDisplay()}
-                className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
-              >
-                RELEASE DISPLAY
-              </button>
-            )}
-
-            {myRole === 'DETECTOR' && groupState.displayAccountId === null && (
+            {groupState.displayAccountId === null && (
               <button
                 type="button"
                 disabled={roleBusy || !socketConnected}
@@ -1926,59 +1739,23 @@ export default function App(props: AppProps) {
         </div>
       </div>
 
-      {/* Role-Specific Workspace: DISPLAY (3D + Multi-Camera Streams) vs DETECTOR (2D Uplink Only) */}
-      {myRole === 'DISPLAY' ? (
-        <TrackingWorkspace
-          groupCode={groupState.groupCode}
-          streamEntriesRef={streamEntriesRef}
-          temporalSyncRef={temporalSyncRef}
-          frameStream={displayFrameStream}
-          onFramePacket={props.onFramePacket}
-          streams={streamsSnapshot}
-          activeSourceCameraId={activeSourceCameraId}
-          sourceSelection={sourceSelection}
-          onSelectSource={setSourceSelection}
-          rxTelemetry={displayRxTelemetry}
-          remoteMarkerPoseEvent={remoteMarkerPoseEvent}
-          onTriggerGroupMarkerScan={triggerGroupMarkerScan}
-          latestRemoteCharucoObs={latestRemoteCharucoObs}
-          onTriggerGroupCharucoBaScan={triggerGroupCharucoBaScan}
-          onLocalDisplayFrame={ingestLocalDisplayFrame}
-          onRemoveLocalDisplayStream={removeLocalDisplayStream}
-          sharedRoomProps={{
-            canConnectSharedRoom: socketConnected && myRole === 'DISPLAY',
-            roomState: sharedRoom.roomState,
-            inSharedRoom: sharedRoom.inSharedRoom,
-            isHost: sharedRoom.isHost,
-            myAccountId: currentAccountId,
-            busy: sharedRoom.busy,
-            error: sharedRoom.error,
-            onClearError: sharedRoom.clearError,
-            onCreateRoom: sharedRoom.createRoom,
-            onJoinRoom: sharedRoom.joinRoom,
-            onLeaveRoom: sharedRoom.leaveRoom,
-            sharedBridge: sharedRoom.sharedBridge,
-          }}
-        />
-      ) : (
-        <DetectorWorkspace
-          socketConnected={socketConnected}
-          hasDisplayInGroup={Boolean(groupState.displayAccountId)}
-          streamRateHz={streamRateHz}
-          onChangeStreamRateHz={setStreamRateHz}
-          transportCodec={transportCodec}
-          onChangeTransportCodec={setTransportCodec}
-          forceRelay={forceRelay}
-          onToggleForceRelay={setForceRelay}
-          onRetryP2P={retryP2P}
-          txMetrics={detectorMetrics}
-          markerScanSignal={detectorMarkerScanSignal}
-          onSendMarkerPose={sendDetectorMarkerPose}
-          charucoBaScanSignal={charucoBaScanSignal}
-          onSendCharucoObs={sendDetectorCharucoObs}
-          onDetectorFrame={ingestDetectorFrame}
-        />
-      )}
+      <DetectorWorkspace
+        socketConnected={socketConnected}
+        hasDisplayInGroup={Boolean(groupState.displayAccountId)}
+        streamRateHz={streamRateHz}
+        onChangeStreamRateHz={setStreamRateHz}
+        transportCodec={transportCodec}
+        onChangeTransportCodec={setTransportCodec}
+        forceRelay={forceRelay}
+        onToggleForceRelay={setForceRelay}
+        onRetryP2P={retryP2P}
+        txMetrics={detectorMetrics}
+        markerScanSignal={detectorMarkerScanSignal}
+        onSendMarkerPose={sendDetectorMarkerPose}
+        charucoBaScanSignal={charucoBaScanSignal}
+        onSendCharucoObs={sendDetectorCharucoObs}
+        onDetectorFrame={ingestDetectorFrame}
+      />
     </div>
   );
 }

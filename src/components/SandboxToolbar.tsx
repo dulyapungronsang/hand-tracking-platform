@@ -23,6 +23,7 @@ export interface SandboxToolbarProps {
   onUndoStroke: () => void;
   onClearStrokes: () => void;
   telemetry: SandboxHudTelemetry;
+  embedded?: boolean;
 }
 
 export default function SandboxToolbar({
@@ -40,6 +41,7 @@ export default function SandboxToolbar({
   onUndoStroke,
   onClearStrokes,
   telemetry,
+  embedded = false,
 }: SandboxToolbarProps) {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -48,7 +50,13 @@ export default function SandboxToolbar({
     interactionMode === 'DRAW' || interactionMode === 'HYBRID';
 
   return (
-    <div className="pointer-events-auto absolute right-3 top-3 z-10 w-64 rounded border border-zinc-800 bg-zinc-950/90 font-mono text-[10px] text-zinc-200 shadow-xl backdrop-blur">
+    <div
+      className={
+        embedded
+          ? 'w-full font-mono text-[10px] text-zinc-200'
+          : 'pointer-events-auto absolute right-3 top-3 z-10 w-64 rounded border border-zinc-800 bg-zinc-950/90 font-mono text-[10px] text-zinc-200 shadow-xl backdrop-blur'
+      }
+    >
       {/* Header Bar */}
       <div className="flex items-center justify-between border-b border-zinc-800 px-2.5 py-1.5">
         <div className="flex items-center gap-1.5">

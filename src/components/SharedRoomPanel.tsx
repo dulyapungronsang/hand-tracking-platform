@@ -13,6 +13,7 @@ export interface SharedRoomPanelProps {
   onCreateRoom: (password?: string) => Promise<boolean>;
   onJoinRoom: (roomCode: string, password?: string) => Promise<boolean>;
   onLeaveRoom: () => Promise<void>;
+  embedded?: boolean;
 }
 
 export default function SharedRoomPanel({
@@ -27,6 +28,7 @@ export default function SharedRoomPanel({
   onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
+  embedded = false,
 }: SharedRoomPanelProps) {
   const [expanded, setExpanded] = useState(true);
   const [tab, setTab] = useState<'CREATE' | 'JOIN'>('JOIN');
@@ -61,7 +63,13 @@ export default function SharedRoomPanel({
   };
 
   return (
-    <section className="rounded border border-zinc-800 bg-zinc-900/50 font-mono">
+    <section
+      className={
+        embedded
+          ? 'border-t border-zinc-800/80 pt-2 font-mono'
+          : 'rounded border border-zinc-800 bg-zinc-900/50 font-mono'
+      }
+    >
       {/* Collapsible Header */}
       <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2.5">
         <button

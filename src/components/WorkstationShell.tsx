@@ -1,0 +1,569 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import type { HardwareState } from '../types/hardware';
+import type { RobotViewMode } from '../types/robot';
+import {
+  loadWorkstationLayout,
+  saveWorkstationLayout,
+  type BottomDockTab,
+  type InspectorTab,
+  type WorkstationLayoutState,
+} from '../types/workstation';
+
+export interface WorkstationShellProps {
+  /** Top Command Bar (Zone A) */
+  groupCode: string;
+  isSoloMode: boolean;
+  cameraCount: number;
+  transportLabel: string;
+  latencyMs: number;
+  localCamActive: boolean;
+  onToggleLocalCam: () => void;
+  onLeaveOrSwitchMode: () => void;
+
+  /** View Mode Switch (Center of Zone A) */
+  viewMode: RobotViewMode;
+  onChangeViewMode: (mode: RobotViewMode) => void;
+
+  /** Persistent Robot Safety Cluster (Right of Zone A) */
+  hardwareState: HardwareState;
+  onArmToggle: () => void;
+  onEStop: () => void;
+
+  /** Primary 3D Viewport (Zone B) — mounted ONCE, never unmounts on tab/dock toggles */
+  viewport: ReactNode;
+  viewportToolbar?: ReactNode;
+  pipSlot?: ReactNode;
+
+  /** Right Inspector Drawer Tabs (Zone C) */
+  inspectorContent: Record<InspectorTab, ReactNode>;
+
+  /** Bottom Telemetry Dock Content (Zone D) */
+  dockContent: Record<BottomDockTab, ReactNode>;
+
+  /** Optional insecure-context banner above Zone A */
+  topBanner?: ReactNode;
+}
+
+const RAIL_TABS: ReadonlyArray<{
+  id: InspectorTab;
+  short: string;
+  title: string;
+  icon: ReactNode;
+}> = [
+  {
+    id: 'CAMERAS',
+    short: 'CAM',
+    title: 'Cameras & Calibration',
+    icon: (
+      <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+      </svg>
+    ),
+  },
+  {
+    id: 'SANDBOX',
+    short: 'SBX',
+    title: 'Sandbox & Shared Room',
+    icon: (
+      <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z" />
+      </svg>
+    ),
+  },
+  {
+    id: 'ROBOT',
+    short: 'BOT',
+    title: 'Robot Twin, Muscles & Neuromotor',
+    icon: (
+      <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <rect x="6" y="7" width="12" height="10" rx="1" />
+        <path d="M9 11h.01M15 11h.01M12 7V3M2 12h4M18 12h4" />
+      </svg>
+    ),
+  },
+  {
+    id: 'HARDWARE',
+    short: 'HIL',
+    title: 'HIL Bridge, Safety & URDF Export',
+    icon: (
+      <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
+      </svg>
+    ),
+  },
+];
+
+/**
+ * Phase 21: Zero-Scroll 4-Zone Robotics Engineering Workstation (`100vw x 100vh`).
+ * Zone A: Top Command Bar (44px)
+ * Zone B: Primary 3D Viewport (flex-1, ResizeObserver-safe)
+ * Zone C: Collapsible Right Inspector Drawer (340px) + Vertical Icon Rail (40px)
+ * Zone D: Collapsible Bottom Telemetry Dock (196px, collapsed by default)
+ */
+export default function WorkstationShell({
+  groupCode,
+  isSoloMode,
+  cameraCount,
+  transportLabel,
+  latencyMs,
+  localCamActive,
+  onToggleLocalCam,
+  onLeaveOrSwitchMode,
+  viewMode,
+  onChangeViewMode,
+  hardwareState,
+  onArmToggle,
+  onEStop,
+  viewport,
+  viewportToolbar,
+  pipSlot,
+  inspectorContent,
+  dockContent,
+  topBanner,
+}: WorkstationShellProps) {
+  const [layout, setLayout] = useState<WorkstationLayoutState>(() =>
+    loadWorkstationLayout()
+  );
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    saveWorkstationLayout(layout);
+  }, [layout]);
+
+  // Context auto-switch when switching between SANDBOX and ROBOT_TWIN / SIDE_BY_SIDE
+  useEffect(() => {
+    setLayout((prev) => {
+      if (viewMode !== 'SANDBOX' && prev.activeTab === 'SANDBOX') {
+        return { ...prev, activeTab: 'ROBOT' };
+      }
+      if (
+        viewMode === 'SANDBOX' &&
+        (prev.activeTab === 'ROBOT' || prev.activeTab === 'HARDWARE')
+      ) {
+        return { ...prev, activeTab: 'SANDBOX' };
+      }
+      return prev;
+    });
+  }, [viewMode]);
+
+  const showSafetyCluster =
+    viewMode !== 'SANDBOX' || hardwareState !== 'DISCONNECTED';
+  const isArmed = hardwareState === 'ARMED' || hardwareState === 'SOFT_START';
+  const isConnected = hardwareState !== 'DISCONNECTED';
+
+  const handleRailClick = (tab: InspectorTab) => {
+    setLayout((prev) => {
+      if (prev.activeTab === tab) {
+        return { ...prev, inspectorOpen: !prev.inspectorOpen };
+      }
+      return { ...prev, activeTab: tab, inspectorOpen: true };
+    });
+  };
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(groupCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1200);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
+  const isTabDimmed = (tab: InspectorTab): boolean => {
+    if (viewMode === 'SANDBOX') return tab === 'ROBOT' || tab === 'HARDWARE';
+    return tab === 'SANDBOX';
+  };
+
+  return (
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden"
+      style={{
+        backgroundColor: 'var(--bg-void)',
+        color: 'var(--ink-primary)',
+      }}
+    >
+      {topBanner}
+
+      {/* Zone A — Top Command Bar (44px fixed) */}
+      <header
+        className="flex h-11 shrink-0 items-center justify-between gap-2 px-3"
+        style={{
+          backgroundColor: 'var(--bg-chassis)',
+          borderBottom: '1px solid var(--line-default)',
+        }}
+      >
+        {/* Left: Brand + Group Code + Live Stream Pill */}
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="hud-label hidden sm:inline" style={{ color: 'var(--ink-primary)' }}>
+            DulyaIndustry
+          </span>
+
+          <div
+            className="flex items-center overflow-hidden"
+            style={{
+              backgroundColor: 'var(--bg-panel)',
+              border: '1px solid var(--line-default)',
+              borderRadius: '2px',
+            }}
+          >
+            <span className="hud-value px-2 py-1 text-[10px] tracking-wider">
+              {isSoloMode ? 'SOLO' : groupCode}
+            </span>
+            {!isSoloMode && (
+              <button
+                type="button"
+                onClick={() => void handleCopyCode()}
+                className="px-1.5 py-1 font-mono text-[9px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                style={{ borderLeft: '1px solid var(--line-subtle)' }}
+                title="Copy Group Code"
+              >
+                {copiedCode ? 'OK' : 'CPY'}
+              </button>
+            )}
+          </div>
+
+          <span
+            className={
+              cameraCount > 0 ? 'hud-badge-nominal' : 'hud-badge-caution'
+            }
+          >
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full"
+              style={{
+                backgroundColor:
+                  cameraCount > 0 ? 'var(--sig-nominal)' : 'var(--sig-caution)',
+              }}
+            />
+            {cameraCount} CAM · {transportLabel} · {Math.round(latencyMs)}ms
+          </span>
+
+          <button
+            type="button"
+            onClick={onLeaveOrSwitchMode}
+            className="hud-btn hidden md:inline-flex"
+            title={isSoloMode ? 'Connect Multi-Camera / Group' : 'Leave Group'}
+          >
+            {isSoloMode ? 'MULTI-CAM →' : 'LEAVE'}
+          </button>
+        </div>
+
+        {/* Center: Segmented View Mode Switch */}
+        <div
+          className="flex shrink-0 items-center overflow-hidden"
+          style={{
+            backgroundColor: 'var(--bg-panel)',
+            border: '1px solid var(--line-default)',
+            borderRadius: '2px',
+          }}
+        >
+          {(
+            [
+              { id: 'SANDBOX', label: 'SANDBOX' },
+              { id: 'ROBOT_TWIN', label: 'ROBOT TWIN' },
+              { id: 'SIDE_BY_SIDE', label: 'SIDE-BY-SIDE' },
+            ] as const
+          ).map((vm, i) => (
+            <button
+              key={vm.id}
+              type="button"
+              onClick={() => onChangeViewMode(vm.id)}
+              className="px-2.5 py-1.5 font-mono text-[10px] font-semibold tracking-wide transition-colors duration-75"
+              style={{
+                borderLeft: i > 0 ? '1px solid var(--line-subtle)' : 'none',
+                backgroundColor:
+                  viewMode === vm.id
+                    ? 'rgba(34, 211, 238, 0.16)'
+                    : 'transparent',
+                color:
+                  viewMode === vm.id
+                    ? 'var(--sig-cyan)'
+                    : 'var(--ink-secondary)',
+              }}
+            >
+              {vm.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Right: Local Cam + Telemetry Dock + Persistent Safety Cluster */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleLocalCam}
+            className={`hud-btn ${localCamActive ? 'hud-btn-active' : ''}`}
+          >
+            CAM: {localCamActive ? 'ON' : 'OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setLayout((prev) => ({
+                ...prev,
+                bottomDockOpen: !prev.bottomDockOpen,
+              }))
+            }
+            className={`hud-btn ${layout.bottomDockOpen ? 'hud-btn-active' : ''}`}
+            title="Toggle Bottom Telemetry Dock"
+          >
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full"
+              style={{
+                backgroundColor: layout.bottomDockOpen
+                  ? 'var(--sig-cyan)'
+                  : 'var(--ink-muted)',
+              }}
+            />
+            DOCK
+          </button>
+
+          {showSafetyCluster && (
+            <div
+              className="flex items-center gap-1.5 pl-1.5"
+              style={{ borderLeft: '1px solid var(--line-default)' }}
+            >
+              <button
+                type="button"
+                disabled={!isConnected}
+                onClick={onArmToggle}
+                className={`hud-btn ${
+                  isArmed
+                    ? 'hud-badge-nominal'
+                    : hardwareState === 'ESTOP'
+                      ? 'hud-badge-caution'
+                      : ''
+                }`}
+              >
+                {hardwareState === 'ESTOP'
+                  ? 'CLR E-STOP'
+                  : isArmed
+                    ? 'DISARM'
+                    : 'ARM'}
+              </button>
+              <button
+                type="button"
+                onClick={onEStop}
+                className="hud-estop"
+                title="Emergency Stop (Escape when armed)"
+              >
+                E-STOP [ESC]
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Main Workspace Area: (Zone B + Zone D) | Zone C */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Column: Primary 3D Viewport (Zone B) + Bottom Telemetry Dock (Zone D) */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Zone B — Primary 3D Viewport (NEVER unmounts) */}
+          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+            {viewport}
+
+            {/* Context-Aware Floating Mini-Toolbar (top-left) */}
+            {viewportToolbar && (
+              <div className="pointer-events-auto absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5">
+                {viewportToolbar}
+              </div>
+            )}
+
+            {/* Collapsible Local Camera PiP Slot (bottom-left) */}
+            {pipSlot && (
+              <div className="pointer-events-auto absolute bottom-3 left-3 z-10">
+                {layout.pipVisible ? (
+                  <div className="relative">
+                    {pipSlot}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLayout((prev) => ({ ...prev, pipVisible: false }))
+                      }
+                      className="hud-btn absolute right-1.5 top-1.5 px-1.5 py-0.5 text-[9px]"
+                      title="Hide Camera PiP"
+                    >
+                      −
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLayout((prev) => ({ ...prev, pipVisible: true }))
+                    }
+                    className="hud-overlay px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  >
+                    + Show Cam PiP
+                  </button>
+                )}
+              </div>
+            )}
+          </main>
+
+          {/* Zone D — Collapsible Bottom Telemetry Dock (collapsed by default) */}
+          <section
+            className="flex shrink-0 flex-col overflow-hidden"
+            style={{
+              height: layout.bottomDockOpen ? '196px' : '28px',
+              backgroundColor: 'var(--bg-chassis)',
+              borderTop: '1px solid var(--line-default)',
+            }}
+          >
+            <div
+              className="flex h-7 shrink-0 items-center justify-between px-2.5"
+              style={{
+                borderBottom: layout.bottomDockOpen
+                  ? '1px solid var(--line-subtle)'
+                  : 'none',
+              }}
+            >
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    {
+                      id: 'BENCHMARK',
+                      label: 'BENCHMARK & REPLAY (Ph 15)',
+                    },
+                    {
+                      id: 'BIOMECHANICS',
+                      label: 'BIOMECHANICS SPARKLINES (Ph 20)',
+                    },
+                  ] as const
+                ).map((dt) => (
+                  <button
+                    key={dt.id}
+                    type="button"
+                    onClick={() =>
+                      setLayout((prev) => ({
+                        ...prev,
+                        bottomDockTab: dt.id,
+                        bottomDockOpen: true,
+                      }))
+                    }
+                    className="px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider transition-colors duration-75"
+                    style={{
+                      borderRadius: '2px',
+                      backgroundColor:
+                        layout.bottomDockOpen && layout.bottomDockTab === dt.id
+                          ? 'rgba(34, 211, 238, 0.14)'
+                          : 'transparent',
+                      color:
+                        layout.bottomDockOpen && layout.bottomDockTab === dt.id
+                          ? 'var(--sig-cyan)'
+                          : 'var(--ink-muted)',
+                    }}
+                  >
+                    {dt.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setLayout((prev) => ({
+                    ...prev,
+                    bottomDockOpen: !prev.bottomDockOpen,
+                  }))
+                }
+                className="font-mono text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                title={layout.bottomDockOpen ? 'Collapse Dock' : 'Expand Dock'}
+              >
+                {layout.bottomDockOpen ? '▼' : '▲'}
+              </button>
+            </div>
+
+            {layout.bottomDockOpen && (
+              <div className="hud-scroll min-h-0 flex-1 overflow-auto p-2">
+                {dockContent[layout.bottomDockTab]}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Zone C — Right Inspector Drawer (340px) + Vertical Icon Rail (40px) */}
+        <aside
+          className="flex shrink-0 overflow-hidden"
+          style={{
+            borderLeft: '1px solid var(--line-default)',
+            backgroundColor: 'var(--bg-chassis)',
+          }}
+        >
+          {layout.inspectorOpen && (
+            <div
+              className="hud-scroll flex w-[340px] flex-col gap-2 overflow-y-auto p-2"
+              style={{ backgroundColor: 'var(--bg-panel)' }}
+            >
+              <div
+                className="flex items-center justify-between pb-1.5"
+                style={{ borderBottom: '1px solid var(--line-subtle)' }}
+              >
+                <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
+                  {RAIL_TABS.find((t) => t.id === layout.activeTab)?.title}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLayout((prev) => ({ ...prev, inspectorOpen: false }))
+                  }
+                  className="font-mono text-[10px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  title="Collapse Inspector"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="flex flex-col gap-2">
+                {inspectorContent[layout.activeTab]}
+              </div>
+            </div>
+          )}
+
+          {/* Rightmost Vertical Icon Rail (40px fixed) */}
+          <nav
+            className="flex w-10 shrink-0 flex-col items-center gap-1 py-1.5"
+            style={{
+              backgroundColor: 'var(--bg-chassis)',
+              borderLeft: layout.inspectorOpen
+                ? '1px solid var(--line-subtle)'
+                : 'none',
+            }}
+          >
+            {RAIL_TABS.map((t) => {
+              const active = layout.inspectorOpen && layout.activeTab === t.id;
+              const dimmed = isTabDimmed(t.id);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleRailClick(t.id)}
+                  title={t.title}
+                  className="relative flex w-full flex-col items-center gap-0.5 py-2 font-mono text-[8px] font-semibold tracking-wider transition-colors duration-75"
+                  style={{
+                    color: active
+                      ? 'var(--sig-cyan)'
+                      : dimmed
+                        ? 'var(--ink-muted)'
+                        : 'var(--ink-secondary)',
+                    opacity: dimmed && !active ? 0.5 : 1,
+                    backgroundColor: active
+                      ? 'rgba(34, 211, 238, 0.08)'
+                      : 'transparent',
+                  }}
+                >
+                  {active && (
+                    <span
+                      className="absolute bottom-1 left-0 top-1 w-0.5"
+                      style={{ backgroundColor: 'var(--sig-cyan)' }}
+                    />
+                  )}
+                  {t.icon}
+                  <span>{t.short}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+      </div>
+    </div>
+  );
+}

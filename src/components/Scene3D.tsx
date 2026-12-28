@@ -41,7 +41,10 @@ import {
   exportRobotSpecJSON,
   exportRobotURDF,
 } from '../robot/urdfExporter';
-import BiomechanicsTelemetryPanel from './BiomechanicsTelemetryPanel';
+import BiomechanicsTelemetryPanel, {
+  BiomechanicsSparklineGrid,
+} from './BiomechanicsTelemetryPanel';
+import WorkstationShell from './WorkstationShell';
 import type {
   RobotControlSettings,
   RobotTwinTelemetry,
@@ -125,6 +128,23 @@ export interface Scene3DProps {
   smoothingEnabled: boolean;
   resetSignal: number;
   onGrabStateChange?: (state: GrabState) => void;
+  workstationConfig?: WorkstationShellConfig;
+}
+
+export interface WorkstationShellConfig {
+  groupCode: string;
+  isSoloMode: boolean;
+  cameraCount: number;
+  transportLabel: string;
+  latencyMs: number;
+  localCamActive: boolean;
+  onToggleLocalCam: () => void;
+  onLeaveOrSwitchMode: () => void;
+  topBanner?: React.ReactNode;
+  camerasInspector: React.ReactNode;
+  sharedRoomInspector?: React.ReactNode;
+  viewportOverlay?: React.ReactNode;
+  pipSlot?: React.ReactNode;
 }
 
 interface ImperativeSandboxActions {
@@ -162,6 +182,7 @@ export default function Scene3D({
   smoothingEnabled,
   resetSignal,
   onGrabStateChange,
+  workstationConfig,
 }: Scene3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -1183,6 +1204,339 @@ export default function Scene3D({
       return next;
     });
   }, []);
+
+  if (workstationConfig) {
+    const hardwarePanelProps = {
+      settings: hardwareSettings,
+      onUpdateSettings: setHardwareSettings,
+      snapshot: hardwareSnapshot,
+      history: hardwareHistory,
+      webSerialSupported:
+        typeof navigator !== 'undefined' && 'serial' in navigator,
+      connectError: hardwareConnectError,
+      onConnect: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        setHardwareConnectError(null);
+        void ctrl.hardwareBridge
+          .connect(hardwareSettingsRef.current)
+          .then((err) => {
+            if (err) setHardwareConnectError(err);
+            setHardwareSnapshot(ctrl.getHardwareSnapshot());
+          });
+      },
+      onDisconnect: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        void ctrl.hardwareBridge.disconnect().then(() => {
+          setHardwareSnapshot(ctrl.getHardwareSnapshot());
+        });
+      },
+      onArm: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        ctrl.hardwareBridge.arm(ctrl.q);
+        setHardwareSnapshot(ctrl.getHardwareSnapshot());
+      },
+      onDisarm: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        ctrl.hardwareBridge.disarm();
+        setHardwareSnapshot(ctrl.getHardwareSnapshot());
+      },
+      onEStop: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        ctrl.hardwareBridge.triggerEStop('USER_ESTOP');
+        setHardwareSnapshot(ctrl.getHardwareSnapshot());
+      },
+      onClearEStop: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        ctrl.hardwareBridge.clearEStop();
+        setHardwareSnapshot(ctrl.getHardwareSnapshot());
+      },
+      onInjectFault: () => {
+        robotControllerRef.current?.hardwareBridge.injectVirtualFault();
+      },
+      onExportUrdf: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        downloadTextFile(
+          'dulya_humanoid_upper_body.urdf',
+          exportRobotURDF(ctrl.kinematics),
+          'application/xml;charset=utf-8'
+        );
+      },
+      onExportSpecJson: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        downloadTextFile(
+          'dulya_humanoid_spec.json',
+          exportRobotSpecJSON(ctrl.actuatorMapper.channels),
+          'application/json;charset=utf-8'
+        );
+      },
+      onExportCsv: () => {
+        const ctrl = robotControllerRef.current;
+        if (!ctrl) return;
+        downloadTextFile(
+          'dulya_biomechanics_telemetry.csv',
+          ctrl.hardwareBridge.exportTelemetryCsv(),
+          'text/csv;charset=utf-8'
+        );
+      },
+    };
+
+    const viewportToolbar = (
+      <div className="hud-overlay flex flex-wrap items-center gap-1 px-1.5 py-1">
+        {robotViewMode === 'SANDBOX' ? (
+          <>
+            {(['INTERACT', 'DRAW', 'HYBRID'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setInteractionMode(m)}
+                className={`hud-btn py-1 text-[9px] ${
+                  interactionMode === m ? 'hud-btn-active' : ''
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => actionsRef.current?.toggleZeroG()}
+              className={`hud-btn py-1 text-[9px] ${
+                !sandboxTelemetry.gravityEnabled ? 'hud-badge-caution' : ''
+              }`}
+            >
+              ZERO-G
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRealProps((p) => !p)}
+              className={`hud-btn py-1 text-[9px] ${
+                showRealProps ? 'hud-btn-active' : ''
+              }`}
+            >
+              PROPS
+            </button>
+            <button
+              type="button"
+              onClick={() => setPropColliders((p) => !p)}
+              className={`hud-btn py-1 text-[9px] ${
+                propColliders ? 'hud-badge-caution' : ''
+              }`}
+            >
+              COLLIDERS
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                setMuscleSettings((s) => ({
+                  ...s,
+                  driveMode:
+                    s.driveMode === 'TENDON_MUSCLE'
+                      ? 'IDEAL_PD'
+                      : 'TENDON_MUSCLE',
+                }))
+              }
+              className={`hud-btn py-1 text-[9px] ${
+                muscleSettings.driveMode === 'TENDON_MUSCLE'
+                  ? 'hud-btn-active'
+                  : ''
+              }`}
+            >
+              {muscleSettings.driveMode === 'TENDON_MUSCLE' ? 'TENDON' : 'PD'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setMuscleSettings((s) => ({ ...s, xrayChassis: !s.xrayChassis }))
+              }
+              className={`hud-btn py-1 text-[9px] ${
+                muscleSettings.xrayChassis ? 'hud-badge-caution' : ''
+              }`}
+            >
+              X-RAY
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setNeuromotorSettings((s) => ({
+                  ...s,
+                  thermalViewEnabled: !s.thermalViewEnabled,
+                }))
+              }
+              className={`hud-btn py-1 text-[9px] ${
+                neuromotorSettings.thermalViewEnabled ? 'hud-badge-critical' : ''
+              }`}
+            >
+              THERMAL
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setRobotSettings((s) => ({
+                  ...s,
+                  showTargetGhost: !s.showTargetGhost,
+                }))
+              }
+              className={`hud-btn py-1 text-[9px] ${
+                robotSettings.showTargetGhost ? 'hud-btn-active' : ''
+              }`}
+            >
+              GHOST
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                robotControllerRef.current?.resetTableObjects(
+                  robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0
+                )
+              }
+              className="hud-btn py-1 text-[9px]"
+            >
+              RESET TBL
+            </button>
+          </>
+        )}
+      </div>
+    );
+
+    const handleArmToggle = () => {
+      if (hardwareSnapshot.state === 'ESTOP') {
+        hardwarePanelProps.onClearEStop();
+      } else if (
+        hardwareSnapshot.state === 'ARMED' ||
+        hardwareSnapshot.state === 'SOFT_START'
+      ) {
+        hardwarePanelProps.onDisarm();
+      } else {
+        hardwarePanelProps.onArm();
+      }
+    };
+
+    return (
+      <WorkstationShell
+        groupCode={workstationConfig.groupCode}
+        isSoloMode={workstationConfig.isSoloMode}
+        cameraCount={workstationConfig.cameraCount}
+        transportLabel={workstationConfig.transportLabel}
+        latencyMs={workstationConfig.latencyMs}
+        localCamActive={workstationConfig.localCamActive}
+        onToggleLocalCam={workstationConfig.onToggleLocalCam}
+        onLeaveOrSwitchMode={workstationConfig.onLeaveOrSwitchMode}
+        topBanner={workstationConfig.topBanner}
+        viewMode={robotViewMode}
+        onChangeViewMode={setRobotViewMode}
+        hardwareState={hardwareSnapshot.state}
+        onArmToggle={handleArmToggle}
+        onEStop={hardwarePanelProps.onEStop}
+        viewport={
+          <div className="relative h-full w-full select-none overflow-hidden">
+            <div ref={containerRef} className="h-full w-full" />
+            {workstationConfig.viewportOverlay}
+          </div>
+        }
+        viewportToolbar={viewportToolbar}
+        pipSlot={workstationConfig.pipSlot}
+        inspectorContent={{
+          CAMERAS: workstationConfig.camerasInspector,
+          SANDBOX: (
+            <>
+              <SandboxToolbar
+                embedded
+                interactionMode={interactionMode}
+                onChangeInteractionMode={setInteractionMode}
+                onSpawnObject={(kind) => actionsRef.current?.spawnObject(kind)}
+                onToggleZeroG={() => actionsRef.current?.toggleZeroG()}
+                onResetScene={() => actionsRef.current?.resetScene()}
+                brushColor={brushColor}
+                onChangeBrushColor={handleBrushColor}
+                brushRadius={brushRadius}
+                onChangeBrushRadius={handleBrushRadius}
+                pinchToDraw={pinchToDraw}
+                onTogglePinchToDraw={handleTogglePinchToDraw}
+                onUndoStroke={() => actionsRef.current?.undoStroke()}
+                onClearStrokes={() => actionsRef.current?.clearStrokes()}
+                telemetry={sandboxTelemetry}
+              />
+              {workstationConfig.sharedRoomInspector}
+            </>
+          ),
+          ROBOT: (
+            <RobotControlPanel
+              embedded
+              settings={robotSettings}
+              onUpdateSettings={setRobotSettings}
+              telemetry={robotTelemetry}
+              muscleSettings={muscleSettings}
+              onUpdateMuscleSettings={setMuscleSettings}
+              muscleTelemetry={muscleTelemetry}
+              tactileSettings={tactileSettings}
+              onUpdateTactileSettings={setTactileSettings}
+              tactileTelemetry={tactileTelemetry}
+              neuromotorSettings={neuromotorSettings}
+              onUpdateNeuromotorSettings={setNeuromotorSettings}
+              neuromotorTelemetry={neuromotorTelemetry}
+              onCoolAllMuscles={() =>
+                robotControllerRef.current?.fatigueModel.coolAndRestAll()
+              }
+              onTestImpact={(side) =>
+                robotControllerRef.current?.reflexController.injectImpactPulse(
+                  side
+                )
+              }
+              onResetTableObjects={() =>
+                robotControllerRef.current?.resetTableObjects(
+                  robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0
+                )
+              }
+              onResetStandby={() => robotControllerRef.current?.resetToStandby()}
+            />
+          ),
+          HARDWARE: <BiomechanicsTelemetryPanel embedded {...hardwarePanelProps} />,
+        }}
+        dockContent={{
+          BENCHMARK: calibrationsRef ? (
+            <BenchmarkPanel
+              embedded
+              suiteRef={benchmarkSuiteRef}
+              calibrationsRef={calibrationsRef}
+            />
+          ) : (
+            <div className="hud-label p-2">
+              Calibration reference unavailable in this session.
+            </div>
+          ),
+          BIOMECHANICS: (
+            <div className="space-y-2">
+              <BiomechanicsSparklineGrid wide history={hardwareHistory} />
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[9px] text-[var(--ink-secondary)]">
+                <span>
+                  STATE:{' '}
+                  <strong className="text-[var(--ink-primary)]">
+                    {hardwareSnapshot.state}
+                  </strong>
+                </span>
+                <span>TX {hardwareSnapshot.txHz} Hz</span>
+                <span>RX {hardwareSnapshot.rxHz} Hz</span>
+                <span>RTT {hardwareSnapshot.rttMs} ms</span>
+                <span>BUS {hardwareSnapshot.busVoltageV.toFixed(1)} V</span>
+                <span>PWR {hardwareSnapshot.electricalPowerW.toFixed(1)} W</span>
+                <span>ERR {hardwareSnapshot.simVsRealRmsDeg.toFixed(2)}°</span>
+              </div>
+            </div>
+          ),
+        }}
+      />
+    );
+  }
 
   return (
     <div className="relative h-full w-full select-none overflow-hidden">

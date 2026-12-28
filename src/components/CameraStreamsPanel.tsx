@@ -11,6 +11,7 @@ export interface CameraStreamsPanelProps {
   onSelectSource: (selection: SourceSelection) => void;
   localDetectorEnabled: boolean;
   onToggleLocalDetector: () => void;
+  embedded?: boolean;
 }
 
 export default function CameraStreamsPanel({
@@ -21,13 +22,20 @@ export default function CameraStreamsPanel({
   onSelectSource,
   localDetectorEnabled,
   onToggleLocalDetector,
+  embedded = false,
 }: CameraStreamsPanelProps) {
   const isFused = sourceSelection.mode === 'FUSED';
   const isAuto = sourceSelection.mode === 'AUTO';
   const contributingSet = new Set(contributingCameras);
 
   return (
-    <section className="rounded border border-zinc-800 bg-zinc-900/50 p-3.5">
+    <section
+      className={
+        embedded
+          ? 'border-b border-zinc-800/80 pb-2.5'
+          : 'rounded border border-zinc-800 bg-zinc-900/50 p-3.5'
+      }
+    >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
         <div className="flex items-center gap-2">
           <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-zinc-300">

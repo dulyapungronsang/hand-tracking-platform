@@ -9,6 +9,7 @@ import type { CameraCalibration } from '../vision/calibration';
 export interface BenchmarkPanelProps {
   suiteRef: React.MutableRefObject<AccuracyBenchmarkSuite>;
   calibrationsRef: React.MutableRefObject<Map<string, CameraCalibration>>;
+  embedded?: boolean;
 }
 
 function Sparkline({
@@ -71,8 +72,9 @@ function formatDelta(base: number, curr: number): { text: string; cls: string } 
 export default function BenchmarkPanel({
   suiteRef,
   calibrationsRef,
+  embedded = false,
 }: BenchmarkPanelProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(embedded);
   const [metrics, setMetrics] = useState<BenchmarkMetricsSnapshot>({
     reprojectionErrorPx: 0,
     triangulationErrorMm: 0,
@@ -136,7 +138,13 @@ export default function BenchmarkPanel({
   };
 
   return (
-    <div className="pointer-events-auto w-80 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur">
+    <div
+      className={
+        embedded
+          ? 'w-full overflow-hidden font-mono'
+          : 'pointer-events-auto w-80 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur'
+      }
+    >
       <button
         type="button"
         onClick={() => setOpen((p) => !p)}
