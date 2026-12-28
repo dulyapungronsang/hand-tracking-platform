@@ -12,6 +12,7 @@ import {
   type HandFramePacket,
   type HudMetrics,
   type ModelStatus,
+  type ModelTier,
   type ResolutionPresetId,
   type TrackingMode,
 } from '../types/tracking';
@@ -27,8 +28,39 @@ import {
   type OrderedQuadCorners,
   type SolvedMarkerPose,
 } from '../vision/arucoDetector';
-import { clearOverlay, drawHandOverlay } from '../vision/drawOverlay';
+import {
+  clearOverlay,
+  drawHandOverlay,
+} from '../vision/drawOverlay';
+import {
+  DEFAULT_MARKER_SIZE_METERS,
+  DEFAULT_SQUARE_SIZE_METERS,
+  detectCharucoBoard,
+  type DetectedCharucoFrame,
+} from '../vision/charucoDetector';
+import {
+  clearLensProfile,
+  isDiverseCharucoView,
+  loadLensProfile,
+  saveLensProfile,
+  solveLensCalibration,
+  undistortPixel,
+  type LensProfile,
+} from '../vision/lensCalibration';
+import type {
+  CharucoBaStartRequest,
+  CharucoObsPayload,
+} from '../services/socketClient';
 import { HandTracker } from '../vision/handTracker';
+import {
+  HolisticTracker,
+  type HolisticEngineKind,
+} from '../vision/holisticTracker';
+import {
+  YoloObjectTracker,
+  type ObjectInputSize,
+  type ObjectTrackerStatus,
+} from '../vision/objectTracker';
 import { PoseTracker } from '../vision/poseTracker';
 
 const HUD_THROTTLE_MS = 125;
@@ -55,10 +87,13 @@ export interface DetectorWorkspaceProps {
   txMetrics: DetectorTransmitMetrics;
   markerScanSignal?: DetectorMarkerScanSignal | null;
   onSendMarkerPose?: (pose: MarkerCalibrationPosePayload) => void;
+  charucoBaScanSignal?: (CharucoBaStartRequest & { seq: number }) | null;
+  onSendCharucoObs?: (obs: CharucoObsPayload) => void;
   onDetectorFrame: (
     packet: HandFramePacket,
     isMirrored: boolean,
-    dynamicRateCapHz?: number
+    dynamicRateCapHz?: number,
+    sendFullFaceMesh?: boolean
   ) => void;
 }
 
@@ -107,6 +142,8 @@ export default function DetectorWorkspace({
   txMetrics,
   markerScanSignal = null,
   onSendMarkerPose,
+  charucoBaScanSignal = null,
+  onSendCharucoObs,
   onDetectorFrame,
 }: DetectorWorkspaceProps) {
   const {
@@ -129,12 +166,29 @@ export default function DetectorWorkspace({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const trackerRef = useRef<HandTracker | null>(null);
   const poseTrackerRef = useRef<PoseTracker | null>(null);
+  const holisticTrackerRef = useRef<HolisticTracker | null>(null);
   const latestPacketRef = useRef<HandFramePacket | null>(null);
 
-  const [trackingMode, setTrackingMode] = useState<TrackingMode>('HANDS_ONLY');
+  const [trackingMode, setTrackingMode] =
+    useState<TrackingMode>('HOLISTIC_543');
   const trackingModeRef = useRef<TrackingMode>(trackingMode);
   trackingModeRef.current = trackingMode;
+
+  const [modelTier, setModelTier] = useState<ModelTier>('LITE');
+  const [sendFullFaceMesh, setSendFullFaceMesh] = useState(true);
+  const sendFullFaceMeshRef = useRef(sendFullFaceMesh);
+  sendFullFaceMeshRef.current = sendFullFaceMesh;
+
+  const [showRoiBoxes, setShowRoiBoxes] = useState(false);
+  const showRoiBoxesRef = useRef(showRoiBoxes);
+  showRoiBoxesRef.current = showRoiBoxes;
+
   const [poseStatus, setPoseStatus] = useState<ModelStatus | 'idle'>('idle');
+  const [holisticStatus, setHolisticStatus] = useState<ModelStatus | 'idle'>(
+    'idle'
+  );
+  const [holisticEngine, setHolisticEngine] =
+    useState<HolisticEngineKind | null>(null);
 
   const {
     effectiveHz,
@@ -195,6 +249,181 @@ export default function DetectorWorkspace({
   } | null>(null);
   const [manualCorners, setManualCorners] = useState<NormalizedCorner2D[]>([]);
   const [manualError, setManualError] = useState<string | null>(null);
+
+  // Phase 12 Per-Camera ChArUco Lens Calibration Wizard state
+  const [lensOpen, setLensOpen] = useState(false);
+  const [lensCapturing, setLensCapturing] = useState(false);
+
+  // Phase 15 YOLO11n WebGPU Object Tracking state
+  const objectTrackerRef = useRef<YoloObjectTracker | null>(null);
+  const [objOpen, setObjOpen] = useState(false);
+  const [objEnabled, setObjEnabled] = useState(false);
+  const objEnabledRef = useRef(objEnabled);
+  objEnabledRef.current = objEnabled;
+  const [objInputSize, setObjInputSize] = useState<ObjectInputSize>(320);
+  const [objAutoLight, setObjAutoLight] = useState(true);
+  const objAutoLightRef = useRef(objAutoLight);
+  objAutoLightRef.current = objAutoLight;
+  const [objStatus, setObjStatus] = useState<ObjectTrackerStatus>({
+    state: 'idle',
+    provider: 'none',
+    message: null,
+    lastInferenceMs: 0,
+  });
+  const objFileInputRef = useRef<HTMLInputElement>(null);
+  const [lensViewCount, setLensViewCount] = useState(0);
+  const [lensStatus, setLensStatus] = useState<string | null>(null);
+  const [lensProfile, setLensProfile] = useState<LensProfile | null>(null);
+  const [undistortPreview, setUndistortPreview] = useState(false);
+  const lensTimerRef = useRef<number | null>(null);
+  const charucoBaTimerRef = useRef<number | null>(null);
+  const onSendCharucoObsRef = useRef(onSendCharucoObs);
+  onSendCharucoObsRef.current = onSendCharucoObs;
+  const lensProfileRef = useRef<LensProfile | null>(null);
+  lensProfileRef.current = lensProfile;
+
+  // Load persisted LensProfile whenever active camera or resolution changes
+  useEffect(() => {
+    const w = activeDimensions?.width ?? (resolution === '1280x720' ? 1280 : 640);
+    const h = activeDimensions?.height ?? (resolution === '1280x720' ? 720 : 480);
+    const stored = loadLensProfile(activeCameraId, w, h);
+    setLensProfile(stored);
+  }, [activeCameraId, activeDimensions, resolution]);
+
+  const startLensCalibrationWizard = () => {
+    const vid = videoRef.current;
+    if (!vid || !isRunning || vid.readyState < 2 || lensCapturing) {
+      setLensStatus('Start camera first before running lens calibration.');
+      return;
+    }
+
+    setLensCapturing(true);
+    setLensViewCount(0);
+    setLensStatus('Show 5x7 ChArUco board: tilt left/right & move near edges (0/12)');
+    const captured: DetectedCharucoFrame[] = [];
+    const targetViews = 12;
+
+    if (lensTimerRef.current !== null) window.clearInterval(lensTimerRef.current);
+    lensTimerRef.current = window.setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.readyState < 2) return;
+
+      const det = detectCharucoBoard(
+        v,
+        DEFAULT_SQUARE_SIZE_METERS,
+        DEFAULT_MARKER_SIZE_METERS
+      );
+      if (det && isDiverseCharucoView(det, captured)) {
+        captured.push(det);
+        setLensViewCount(captured.length);
+        setLensStatus(
+          `Captured ${captured.length}/${targetViews} views (${det.corners.length} corners) — tilt/move board`
+        );
+
+        // Draw undistort comparison corners briefly if preview is enabled
+        const ov = canvasRef.current;
+        if (ov && undistortPreview) {
+          const ctx = ov.getContext('2d');
+          if (ctx) {
+            const sx = ov.clientWidth / (v.videoWidth || 1);
+            const sy = ov.clientHeight / (v.videoHeight || 1);
+            ctx.fillStyle = '#4ade80';
+            for (const c of det.corners) {
+              ctx.beginPath();
+              ctx.arc(
+                (isMirroredRef.current ? v.videoWidth - c.u : c.u) * sx,
+                c.v * sy,
+                3,
+                0,
+                Math.PI * 2
+              );
+              ctx.fill();
+            }
+          }
+        }
+      }
+
+      if (captured.length >= targetViews) {
+        if (lensTimerRef.current !== null) {
+          window.clearInterval(lensTimerRef.current);
+          lensTimerRef.current = null;
+        }
+        setLensCapturing(false);
+        setLensStatus('Solving Zhang lens calibration + Brown-Conrady distortion...');
+
+        const w = v.videoWidth || 640;
+        const h = v.videoHeight || 480;
+        const solved = solveLensCalibration(captured, w, h);
+        if (solved) {
+          saveLensProfile(activeCameraIdRef.current, solved);
+          setLensProfile(solved);
+          setLensStatus(
+            `Saved LensProfile: fx=${solved.fx.toFixed(0)} fy=${solved.fy.toFixed(0)} k1=${solved.k1.toFixed(3)} · RMS ±${solved.rmsErrorPx.toFixed(2)}px`
+          );
+        } else {
+          setLensStatus('Lens calibration failed — capture more diverse tilted board angles.');
+        }
+      }
+    }, 280);
+  };
+
+  // Auto-run 4s sparse ChArUco corner collection upon Display `calibration:start-charuco-ba`
+  const lastBaSeqRef = useRef(0);
+  useEffect(() => {
+    if (!charucoBaScanSignal || charucoBaScanSignal.seq === lastBaSeqRef.current) {
+      return;
+    }
+    lastBaSeqRef.current = charucoBaScanSignal.seq;
+    const vid = videoRef.current;
+    if (!vid || !isRunning) return;
+
+    if (charucoBaTimerRef.current !== null) {
+      window.clearInterval(charucoBaTimerRef.current);
+    }
+
+    const startMs = performance.now();
+    let sentCount = 0;
+    const maxObs = 12;
+
+    charucoBaTimerRef.current = window.setInterval(() => {
+      const now = performance.now();
+      const v = videoRef.current;
+      if (v && v.readyState >= 2 && sentCount < maxObs) {
+        const det = detectCharucoBoard(
+          v,
+          charucoBaScanSignal.squareSizeMeters,
+          charucoBaScanSignal.markerSizeMeters
+        );
+        if (det && det.corners.length >= 4) {
+          onSendCharucoObsRef.current?.({
+            cameraId: activeCameraIdRef.current,
+            timestamp: Date.now(),
+            lensProfile: lensProfileRef.current,
+            corners: det.corners.map((c) => ({
+              id: c.id,
+              u: Number(c.u.toFixed(2)),
+              v: Number(c.v.toFixed(2)),
+            })),
+          });
+          sentCount += 1;
+          setLensStatus(`BA scan: sent ${sentCount}/${maxObs} ChArUco frames to Display.`);
+        }
+      }
+      if (now - startMs >= charucoBaScanSignal.durationMs || sentCount >= maxObs) {
+        if (charucoBaTimerRef.current !== null) {
+          window.clearInterval(charucoBaTimerRef.current);
+          charucoBaTimerRef.current = null;
+        }
+      }
+    }, 320);
+  }, [charucoBaScanSignal, isRunning, videoRef]);
+
+  useEffect(() => {
+    return () => {
+      if (lensTimerRef.current !== null) window.clearInterval(lensTimerRef.current);
+      if (charucoBaTimerRef.current !== null) window.clearInterval(charucoBaTimerRef.current);
+    };
+  }, []);
 
   const runLocalMarkerScan = useCallback(
     (sizeMeters: number, durationMs = 2000) => {
@@ -395,8 +624,27 @@ export default function DetectorWorkspace({
       trackerRef.current = null;
       poseTrackerRef.current?.close();
       poseTrackerRef.current = null;
+      holisticTrackerRef.current?.close();
+      holisticTrackerRef.current = null;
+      objectTrackerRef.current?.dispose();
+      objectTrackerRef.current = null;
     };
   }, []);
+
+  // Lazy-load ONNX Runtime Web YOLO11n only when Object Tracking is toggled ON
+  useEffect(() => {
+    if (!objEnabled) {
+      objectTrackerRef.current?.clear();
+      return;
+    }
+    if (!objectTrackerRef.current) {
+      objectTrackerRef.current = new YoloObjectTracker();
+    }
+    objectTrackerRef.current.setInputSize(objInputSize);
+    if (objectTrackerRef.current.getStatus().state === 'idle') {
+      void objectTrackerRef.current.initFromUrl().then((st) => setObjStatus(st));
+    }
+  }, [objEnabled, objInputSize]);
 
   // Lazily load PoseLandmarker lite model only when HANDS_AND_POSE is enabled
   useEffect(() => {
@@ -412,6 +660,21 @@ export default function DetectorWorkspace({
       setPoseStatus(status);
     });
   }, [trackingMode]);
+
+  // Lazily load HolisticLandmarker (543 landmarks + Dynamic ROI fallback) when HOLISTIC_543 is active
+  useEffect(() => {
+    if (trackingMode !== 'HOLISTIC_543') {
+      return;
+    }
+
+    if (!holisticTrackerRef.current) {
+      holisticTrackerRef.current = new HolisticTracker();
+    }
+    void holisticTrackerRef.current.init(modelTier, (status, _err, engine) => {
+      setHolisticStatus(status);
+      setHolisticEngine(engine);
+    });
+  }, [modelTier, trackingMode]);
 
   // Keep 2D overlay aligned on resize when preview is visible
   useEffect(() => {
@@ -429,7 +692,8 @@ export default function DetectorWorkspace({
         videoEl,
         latestPacketRef.current,
         isMirroredRef.current,
-        markerCornersRef.current
+        markerCornersRef.current,
+        showRoiBoxesRef.current
       );
     };
 
@@ -481,43 +745,84 @@ export default function DetectorWorkspace({
       const tracker = trackerRef.current;
       const now = performance.now();
 
+      const holisticReady =
+        trackingModeRef.current === 'HOLISTIC_543' &&
+        holisticTrackerRef.current?.isReady();
+
       if (
         videoEl &&
         overlayEl &&
-        tracker?.isReady() &&
+        (holisticReady || tracker?.isReady()) &&
         !videoEl.paused &&
         videoEl.currentTime !== lastVideoTime &&
         shouldRunInference(now)
       ) {
         lastVideoTime = videoEl.currentTime;
-        const output = tracker.detect(videoEl, now, activeCameraIdRef.current);
 
-        if (output) {
-          const { packet, latencyMs: handLatencyMs } = output;
-          let totalLatencyMs = handLatencyMs;
+        let packet: HandFramePacket | null = null;
+        let totalLatencyMs = 0;
 
-          if (
-            trackingModeRef.current === 'HANDS_AND_POSE' &&
-            poseTrackerRef.current?.isReady()
-          ) {
-            const poseOut = poseTrackerRef.current.detectHalfCadence(
-              videoEl,
-              now
-            );
-            if (poseOut.pose) {
-              packet.pose = poseOut.pose;
-            }
-            totalLatencyMs += poseOut.latencyMs;
+        if (holisticReady && holisticTrackerRef.current) {
+          const hOut = holisticTrackerRef.current.detect(
+            videoEl,
+            now,
+            activeCameraIdRef.current
+          );
+          if (hOut) {
+            packet = hOut.packet;
+            totalLatencyMs = hOut.latencyMs;
           }
+        } else if (tracker?.isReady()) {
+          const output = tracker.detect(
+            videoEl,
+            now,
+            activeCameraIdRef.current
+          );
+          if (output) {
+            packet = output.packet;
+            totalLatencyMs = output.latencyMs;
+            if (
+              trackingModeRef.current === 'HANDS_AND_POSE' &&
+              poseTrackerRef.current?.isReady()
+            ) {
+              const poseOut = poseTrackerRef.current.detectHalfCadence(
+                videoEl,
+                now
+              );
+              if (poseOut.pose) {
+                packet.pose = poseOut.pose;
+              }
+              totalLatencyMs += poseOut.latencyMs;
+            }
+          }
+        }
 
+        if (packet) {
+          if (objEnabledRef.current && objectTrackerRef.current?.isReady()) {
+            objectTrackerRef.current.triggerAsync(
+              videoEl,
+              now,
+              objAutoLightRef.current,
+              8
+            );
+            const objs = objectTrackerRef.current.getLatestObjects();
+            if (objs.length > 0) {
+              packet.objects = objs;
+            }
+            const nextObjSt = objectTrackerRef.current.getStatus();
+            if (nextObjSt.lastInferenceMs !== objStatus.lastInferenceMs) {
+              setObjStatus(nextObjSt);
+            }
+          }
           latestPacketRef.current = packet;
           recordInferenceLatency(totalLatencyMs, now);
 
-          // 1. Transmit throttled volatile frame (Binary or JSON) to Display over Socket.IO
+          // 1. Transmit throttled volatile frame (Binary v2 or JSON) to Display over Socket.IO
           onDetectorFrameRef.current(
             packet,
             isMirroredRef.current,
-            effectiveHzRef.current
+            effectiveHzRef.current,
+            sendFullFaceMeshRef.current
           );
 
           // 2. Skip 2D canvas draw when Power-Saver "Hide Video Preview" is enabled
@@ -527,7 +832,8 @@ export default function DetectorWorkspace({
               videoEl,
               packet,
               isMirroredRef.current,
-              markerCornersRef.current
+              markerCornersRef.current,
+              showRoiBoxesRef.current
             );
           }
 
@@ -615,7 +921,13 @@ export default function DetectorWorkspace({
               {statusMeta.label}
               {trackingMode === 'HANDS_AND_POSE' && poseStatus === 'loading'
                 ? ' + POSE...'
-                : ''}
+                : trackingMode === 'HOLISTIC_543'
+                  ? holisticStatus === 'loading'
+                    ? ' + HOLISTIC...'
+                    : holisticEngine === 'DYNAMIC_ROI_FALLBACK'
+                      ? ' + ROI 543'
+                      : ' + HOLISTIC 543'
+                  : ''}
             </span>
             {socketConnected && hasDisplayInGroup && (
               <span
@@ -678,7 +990,7 @@ export default function DetectorWorkspace({
               ))}
             </select>
 
-            {/* Tracking Mode Selector (HANDS_ONLY vs HANDS_AND_POSE) */}
+            {/* Tracking Mode Selector (HANDS_ONLY / HANDS_AND_POSE / HOLISTIC_543) */}
             <div className="flex items-center rounded border border-zinc-700 bg-zinc-950 p-0.5 font-mono text-xs">
               <button
                 type="button"
@@ -702,7 +1014,56 @@ export default function DetectorWorkspace({
               >
                 + POSE
               </button>
+              <button
+                type="button"
+                onClick={() => setTrackingMode('HOLISTIC_543')}
+                className={`rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  trackingMode === 'HOLISTIC_543'
+                    ? 'bg-sky-500/25 text-sky-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                HOLISTIC 543
+              </button>
             </div>
+
+            {trackingMode === 'HOLISTIC_543' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModelTier((prev) => (prev === 'LITE' ? 'FULL' : 'LITE'))
+                  }
+                  className="h-8 rounded border border-zinc-700 bg-zinc-950 px-2 font-mono text-[11px] text-zinc-200 hover:border-sky-500/50"
+                >
+                  TIER: {modelTier}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSendFullFaceMesh((prev) => !prev)}
+                  aria-pressed={sendFullFaceMesh}
+                  className={`h-8 rounded border px-2 font-mono text-[11px] transition-colors ${
+                    sendFullFaceMesh
+                      ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                      : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                  }`}
+                >
+                  478 MESH: {sendFullFaceMesh ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRoiBoxes((prev) => !prev)}
+                  aria-pressed={showRoiBoxes}
+                  className={`h-8 rounded border px-2 font-mono text-[11px] transition-colors ${
+                    showRoiBoxes
+                      ? 'border-pink-500/50 bg-pink-500/15 text-pink-300'
+                      : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                  }`}
+                >
+                  ROI: {showRoiBoxes ? 'ON' : 'OFF'}
+                </button>
+              </>
+            )}
 
             {/* Stream Rate Cap Selector (15 / 30 Hz) */}
             <div className="flex items-center rounded border border-zinc-700 bg-zinc-950 p-0.5 font-mono text-xs">
@@ -1088,6 +1449,98 @@ export default function DetectorWorkspace({
             )}
           </section>
 
+          {/* Phase 12 Per-Camera ChArUco Lens Calibration Wizard */}
+          <section className="rounded border border-zinc-800 bg-zinc-900/50 font-mono text-xs">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2.5">
+              <button
+                type="button"
+                onClick={() => setLensOpen((p) => !p)}
+                aria-expanded={lensOpen}
+                className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-300 hover:text-zinc-100"
+              >
+                <span className="text-zinc-500">{lensOpen ? '▼' : '▶'}</span>
+                <span>Lens Calibration (ChArUco)</span>
+              </button>
+              {lensProfile ? (
+                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                  ±{lensProfile.rmsErrorPx.toFixed(2)}px
+                </span>
+              ) : (
+                <span className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-[9px] text-zinc-400">
+                  DEFAULT FOV
+                </span>
+              )}
+            </div>
+
+            {lensOpen && (
+              <div className="space-y-2 p-3.5 text-[10px]">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!isRunning || lensCapturing}
+                    onClick={startLensCalibrationWizard}
+                    className="flex-1 rounded border border-emerald-500/50 bg-emerald-500/15 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-45"
+                  >
+                    {lensCapturing
+                      ? `CAPTURING (${lensViewCount}/12)...`
+                      : 'START LENS CALIBRATION'}
+                  </button>
+                  {lensProfile && !lensCapturing && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const w = activeDimensions?.width ?? 640;
+                        const h = activeDimensions?.height ?? 480;
+                        clearLensProfile(activeCameraId, w, h);
+                        setLensProfile(null);
+                        setLensStatus('Cleared saved lens profile.');
+                      }}
+                      className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                    >
+                      CLEAR
+                    </button>
+                  )}
+                </div>
+
+                <label className="flex items-center justify-between rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-300">
+                  <span>UNDISTORT PREVIEW</span>
+                  <input
+                    type="checkbox"
+                    checked={undistortPreview}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setUndistortPreview(next);
+                      if (next && lensProfile) {
+                        const sample = undistortPixel(
+                          lensProfile.width * 0.1,
+                          lensProfile.height * 0.1,
+                          lensProfile
+                        );
+                        setLensStatus(
+                          `Edge undistort sample: (${sample.xNorm.toFixed(2)}, ${sample.yNorm.toFixed(2)})`
+                        );
+                      }
+                    }}
+                    className="accent-cyan-400"
+                  />
+                </label>
+
+                {lensProfile && (
+                  <div className="rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-300">
+                    fx={lensProfile.fx.toFixed(0)} · fy={lensProfile.fy.toFixed(0)} · k1=
+                    {lensProfile.k1.toFixed(3)} · RMS=±{lensProfile.rmsErrorPx.toFixed(2)}px (Saved)
+                  </div>
+                )}
+
+                {lensStatus && (
+                  <div className="rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-400">
+                    {lensStatus}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           {/* Collapsible Outgoing Packet JSON Inspector */}
           <section className="flex flex-1 flex-col rounded border border-zinc-800 bg-zinc-900/50">
             <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2.5">
@@ -1125,6 +1578,105 @@ export default function DetectorWorkspace({
             ) : (
               <div className="px-3.5 py-3 font-mono text-[11px] text-zinc-500">
                 Collapsed (5 Hz sampled readout paused).
+              </div>
+            )}
+          </section>
+
+          {/* Phase 15: Collapsible ONNX WebGPU YOLO11n Object Tracking */}
+          <section className="rounded border border-zinc-800 bg-zinc-900/50">
+            <button
+              type="button"
+              onClick={() => setObjOpen((p) => !p)}
+              className="flex w-full items-center justify-between px-3.5 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-zinc-300 hover:text-zinc-100"
+            >
+              <span>
+                {objOpen ? '▼' : '▶'} Object Tracking (YOLO11n)
+              </span>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[9px] ${
+                  objStatus.state === 'ready'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                }`}
+              >
+                {objStatus.state === 'ready'
+                  ? `${objStatus.provider.toUpperCase()} · ${objStatus.lastInferenceMs}ms`
+                  : objEnabled
+                    ? objStatus.state.toUpperCase()
+                    : 'OFF'}
+              </span>
+            </button>
+
+            {objOpen && (
+              <div className="space-y-2 border-t border-zinc-800 p-3 font-mono text-[10px]">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setObjEnabled((p) => !p)}
+                    className={`rounded border px-2 py-1 text-[9px] font-semibold ${
+                      objEnabled
+                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                        : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                    }`}
+                  >
+                    {objEnabled ? 'ON' : 'ENABLE'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setObjInputSize((s) => (s === 320 ? 640 : 320))
+                    }
+                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[9px] text-zinc-200"
+                  >
+                    {objInputSize}px
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setObjAutoLight((p) => !p)}
+                    className={`rounded border px-2 py-1 text-[9px] ${
+                      objAutoLight
+                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                    }`}
+                  >
+                    AUTO-LUX: {objAutoLight ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => objFileInputRef.current?.click()}
+                    className="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[9px] text-zinc-200 hover:bg-zinc-800"
+                  >
+                    LOAD LOCAL .ONNX FILE
+                  </button>
+                  <input
+                    ref={objFileInputRef}
+                    type="file"
+                    accept=".onnx"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file.arrayBuffer().then(async (buf) => {
+                        if (!objectTrackerRef.current) {
+                          objectTrackerRef.current = new YoloObjectTracker();
+                        }
+                        objectTrackerRef.current.setInputSize(objInputSize);
+                        const st = await objectTrackerRef.current.initFromBuffer(buf);
+                        setObjStatus(st);
+                        setObjEnabled(true);
+                      });
+                    }}
+                  />
+                </div>
+
+                {objStatus.message && (
+                  <div className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[9px] text-zinc-400">
+                    {objStatus.message}
+                  </div>
+                )}
               </div>
             )}
           </section>

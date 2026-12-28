@@ -5,7 +5,12 @@ import DetectorWorkspace, {
   type DetectorMarkerScanSignal,
 } from './components/DetectorWorkspace';
 import GroupLobby from './components/GroupLobby';
-import Scene3D from './components/Scene3D';
+import Scene3D, { type Phase14Settings } from './components/Scene3D';
+import {
+  BoneCalibrationController,
+  loadBodyBoneProfile,
+  type BoneCaptureStatus,
+} from './vision/boneCalibration';
 import SharedRoomPanel from './components/SharedRoomPanel';
 import { useCamera } from './hooks/useCamera';
 import {
@@ -24,6 +29,8 @@ import {
 } from './services/groupApi';
 import {
   connectGroupSocket,
+  type CharucoBaStartRequest,
+  type CharucoObsPayload,
   type GroupSocketConnection,
   type MarkerCalibrationPosePayload,
 } from './services/socketClient';
@@ -33,8 +40,11 @@ import type { SharedRoomState } from './types/sharedRoom';
 import type {
   CameraStreamEntry,
   DisplayReceiveTelemetry,
+  Phase13SyncSettings,
   SourceSelection,
+  SyncTelemetrySnapshot,
 } from './types/stream';
+import type { TemporalSyncBuffer } from './vision/temporalSync';
 import {
   RESOLUTION_PRESETS,
   type HandFrameListener,
@@ -60,6 +70,7 @@ import {
 } from './vision/calibration';
 import { clearOverlay, drawHandOverlay } from './vision/drawOverlay';
 import { handFrameStream, HandTracker } from './vision/handTracker';
+import { HolisticTracker } from './vision/holisticTracker';
 import type { FusedHandFrame } from './vision/multiCameraFusion';
 import { PoseTracker } from './vision/poseTracker';
 
@@ -137,6 +148,7 @@ interface RemoteMarkerPoseEvent {
 interface DisplayWorkspaceProps extends AppProps {
   groupCode: string;
   streamEntriesRef: React.MutableRefObject<Map<string, CameraStreamEntry>>;
+  temporalSyncRef: React.MutableRefObject<TemporalSyncBuffer>;
   streams: CameraStreamEntry[];
   activeSourceCameraId: string | null;
   sourceSelection: SourceSelection;
@@ -144,6 +156,12 @@ interface DisplayWorkspaceProps extends AppProps {
   rxTelemetry: DisplayReceiveTelemetry;
   remoteMarkerPoseEvent?: RemoteMarkerPoseEvent | null;
   onTriggerGroupMarkerScan?: (
+    markerSizeMeters: number,
+    durationMs: number
+  ) => void;
+  latestRemoteCharucoObs?: (CharucoObsPayload & { seq: number }) | null;
+  onTriggerGroupCharucoBaScan?: (
+    squareSizeMeters: number,
     markerSizeMeters: number,
     durationMs: number
   ) => void;
@@ -168,6 +186,7 @@ interface DisplayWorkspaceProps extends AppProps {
 function TrackingWorkspace({
   groupCode,
   streamEntriesRef,
+  temporalSyncRef,
   frameStream = handFrameStream,
   onFramePacket,
   streams,
@@ -177,6 +196,8 @@ function TrackingWorkspace({
   rxTelemetry,
   remoteMarkerPoseEvent = null,
   onTriggerGroupMarkerScan,
+  latestRemoteCharucoObs = null,
+  onTriggerGroupCharucoBaScan,
   onLocalDisplayFrame,
   onRemoveLocalDisplayStream,
   sharedRoomProps,
@@ -202,13 +223,17 @@ function TrackingWorkspace({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const trackerRef = useRef<HandTracker | null>(null);
   const poseTrackerRef = useRef<PoseTracker | null>(null);
+  const holisticTrackerRef = useRef<HolisticTracker | null>(null);
   const localPacketRef = useRef<HandFramePacket | null>(null);
 
   const [localTrackingMode, setLocalTrackingMode] =
-    useState<TrackingMode>('HANDS_ONLY');
+    useState<TrackingMode>('HOLISTIC_543');
   const localTrackingModeRef = useRef<TrackingMode>(localTrackingMode);
   localTrackingModeRef.current = localTrackingMode;
   const [showBodyPose, setShowBodyPose] = useState(true);
+  const [localShowRoi, setLocalShowRoi] = useState(false);
+  const localShowRoiRef = useRef(localShowRoi);
+  localShowRoiRef.current = localShowRoi;
 
   // Strict ref state for zero-rerender requestAnimationFrame loop
   const isMirroredRef = useRef(isMirrored);
@@ -259,6 +284,27 @@ function TrackingWorkspace({
   const [debugCalibrationOverlay, setDebugCalibrationOverlay] = useState(false);
   const [triangulationEnabled, setTriangulationEnabled] = useState(true);
   const [ikEnabled, setIkEnabled] = useState(true);
+  const [undistortEnabled, setUndistortEnabled] = useState(true);
+  const [phase13Settings, setPhase13Settings] = useState<Phase13SyncSettings>({
+    temporalSyncEnabled: true,
+    epipolarFilterEnabled: true,
+    filterMode: 'KALMAN_3D',
+    syncDelayMode: 'AUTO',
+    syncDelayManualMs: 30,
+    epipolarThresholdPx: 15,
+  });
+  const boneCalibratorRef = useRef<BoneCalibrationController>(
+    new BoneCalibrationController()
+  );
+  const [phase14Settings, setPhase14Settings] = useState<Phase14Settings>(() => ({
+    wholeBodyIKEnabled: true,
+    wristStitchEnabled: true,
+    groundingMode: 'FOOT_LOCK',
+    boneProfile: loadBodyBoneProfile(),
+  }));
+  const [boneCaptureStatus, setBoneCaptureStatus] =
+    useState<BoneCaptureStatus | null>(null);
+  const [boneLengthDriftMm, setBoneLengthDriftMm] = useState(0);
   const localMarkerCornersRef = useRef<OrderedQuadCorners | null>(null);
   const fusedFrameRef = useRef<FusedHandFrame | null>(null);
   const sandboxSnapshotGetterRef = useRef<(() => SandboxSceneSnapshot) | null>(
@@ -272,11 +318,13 @@ function TrackingWorkspace({
     handCount: number;
     activeCameraCount: number;
     meanTriangulationErrorMeters: number | null;
+    syncTelemetry: SyncTelemetrySnapshot | null;
   }>({
     contributingCameras: [],
     handCount: 0,
     activeCameraCount: 0,
     meanTriangulationErrorMeters: null,
+    syncTelemetry: null,
   });
 
   const handleSaveArucoCalibration = useCallback(
@@ -340,6 +388,7 @@ function TrackingWorkspace({
               handCount: 0,
               activeCameraCount: 0,
               meanTriangulationErrorMeters: null,
+              syncTelemetry: null,
             }
       );
       return;
@@ -359,7 +408,27 @@ function TrackingWorkspace({
         handCount: f.hands.length,
         activeCameraCount: f.activeCameraCount,
         meanTriangulationErrorMeters: f.meanTriangulationErrorMeters ?? null,
+        syncTelemetry: f.syncTelemetry ?? null,
       });
+      if (f.solvedBody) {
+        setBoneLengthDriftMm(f.solvedBody.boneLengthDriftMm);
+      }
+      const bStatus = boneCalibratorRef.current.getStatus(performance.now());
+      setBoneCaptureStatus((prev) =>
+        prev?.phase === bStatus.phase &&
+        prev?.collectedSamples === bStatus.collectedSamples &&
+        Math.abs((prev?.remainingSec ?? 0) - bStatus.remainingSec) < 0.09
+          ? prev
+          : bStatus
+      );
+      if (bStatus.phase === 'DONE') {
+        const latestProf = boneCalibratorRef.current.getProfile();
+        setPhase14Settings((prev) =>
+          prev.boneProfile.calibratedAt === latestProf.calibratedAt
+            ? prev
+            : { ...prev, boneProfile: latestProf }
+        );
+      }
     }, JSON_SAMPLE_MS);
 
     return () => window.clearInterval(timer);
@@ -393,6 +462,8 @@ function TrackingWorkspace({
       trackerRef.current = null;
       poseTrackerRef.current?.close();
       poseTrackerRef.current = null;
+      holisticTrackerRef.current?.close();
+      holisticTrackerRef.current = null;
     };
   }, []);
 
@@ -406,6 +477,15 @@ function TrackingWorkspace({
       poseTrackerRef.current = new PoseTracker();
     }
     void poseTrackerRef.current.init();
+  }, [localTrackingMode]);
+
+  // Lazily load HolisticTracker (543 landmarks + Dynamic ROI fallback) on Display Local Detector
+  useEffect(() => {
+    if (localTrackingMode !== 'HOLISTIC_543') return;
+    if (!holisticTrackerRef.current) {
+      holisticTrackerRef.current = new HolisticTracker();
+    }
+    void holisticTrackerRef.current.init('LITE');
   }, [localTrackingMode]);
 
   // Re-align canvas immediately on window/container resize or mirror flip
@@ -424,7 +504,8 @@ function TrackingWorkspace({
         videoEl,
         localPacketRef.current,
         isMirroredRef.current,
-        localMarkerCornersRef.current
+        localMarkerCornersRef.current,
+        localShowRoiRef.current
       );
     };
 
@@ -472,47 +553,72 @@ function TrackingWorkspace({
       const tracker = trackerRef.current;
       const now = performance.now();
 
+      const holisticReady =
+        localTrackingModeRef.current === 'HOLISTIC_543' &&
+        holisticTrackerRef.current?.isReady();
+
       if (
         videoEl &&
         overlayEl &&
-        tracker?.isReady() &&
+        (holisticReady || tracker?.isReady()) &&
         !videoEl.paused &&
         videoEl.currentTime !== lastVideoTime
       ) {
         lastVideoTime = videoEl.currentTime;
 
-        const output = tracker.detect(videoEl, now, activeCameraIdRef.current);
-        if (output) {
-          const { packet, latencyMs: handLatencyMs } = output;
-          let latencyMs = handLatencyMs;
+        let packet: HandFramePacket | null = null;
+        let latencyMs = 0;
 
-          if (
-            localTrackingModeRef.current === 'HANDS_AND_POSE' &&
-            poseTrackerRef.current?.isReady()
-          ) {
-            const poseOut = poseTrackerRef.current.detectHalfCadence(
-              videoEl,
-              now
-            );
-            if (poseOut.pose) {
-              packet.pose = poseOut.pose;
-            }
-            latencyMs += poseOut.latencyMs;
+        if (holisticReady && holisticTrackerRef.current) {
+          const hOut = holisticTrackerRef.current.detect(
+            videoEl,
+            now,
+            activeCameraIdRef.current
+          );
+          if (hOut) {
+            packet = hOut.packet;
+            latencyMs = hOut.latencyMs;
           }
+        } else if (tracker?.isReady()) {
+          const output = tracker.detect(
+            videoEl,
+            now,
+            activeCameraIdRef.current
+          );
+          if (output) {
+            packet = output.packet;
+            latencyMs = output.latencyMs;
+            if (
+              localTrackingModeRef.current === 'HANDS_AND_POSE' &&
+              poseTrackerRef.current?.isReady()
+            ) {
+              const poseOut = poseTrackerRef.current.detectHalfCadence(
+                videoEl,
+                now
+              );
+              if (poseOut.pose) {
+                packet.pose = poseOut.pose;
+              }
+              latencyMs += poseOut.latencyMs;
+            }
+          }
+        }
 
+        if (packet) {
           localPacketRef.current = packet;
 
           // 1. Feed local Display camera directly in-memory (0 ms, no server round-trip)
           onLocalDisplayFrameRef.current(packet, isMirroredRef.current);
 
-          // 2. Render aligned 21-point 2D overlay on local PiP when expanded
+          // 2. Render aligned 2D overlay (hands, pose, face contours, ROI) on local PiP
           if (pipOpenRef.current) {
             drawHandOverlay(
               overlayEl,
               videoEl,
               packet,
               isMirroredRef.current,
-              localMarkerCornersRef.current
+              localMarkerCornersRef.current,
+              localShowRoiRef.current
             );
           }
 
@@ -699,7 +805,7 @@ function TrackingWorkspace({
                     : 'bg-zinc-600'
                 }`}
               />
-              <span>DISPLAY_STATION // PHASE_10</span>
+              <span>DulyaIndustry // PHASE_15</span>
             </div>
             <span
               className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${statusMeta.badgeClass}`}
@@ -769,17 +875,43 @@ function TrackingWorkspace({
                   type="button"
                   onClick={() =>
                     setLocalTrackingMode((prev) =>
-                      prev === 'HANDS_ONLY' ? 'HANDS_AND_POSE' : 'HANDS_ONLY'
+                      prev === 'HANDS_ONLY'
+                        ? 'HANDS_AND_POSE'
+                        : prev === 'HANDS_AND_POSE'
+                          ? 'HOLISTIC_543'
+                          : 'HANDS_ONLY'
                     )
                   }
                   className={`h-8 rounded border px-2.5 font-mono text-xs transition-colors ${
-                    localTrackingMode === 'HANDS_AND_POSE'
-                      ? 'border-violet-500/50 bg-violet-500/15 text-violet-300'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                    localTrackingMode === 'HOLISTIC_543'
+                      ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                      : localTrackingMode === 'HANDS_AND_POSE'
+                        ? 'border-violet-500/50 bg-violet-500/15 text-violet-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  LOCAL: {localTrackingMode === 'HANDS_AND_POSE' ? 'HANDS+POSE' : 'HANDS'}
+                  LOCAL:{' '}
+                  {localTrackingMode === 'HOLISTIC_543'
+                    ? 'HOLISTIC 543'
+                    : localTrackingMode === 'HANDS_AND_POSE'
+                      ? 'HANDS+POSE'
+                      : 'HANDS'}
                 </button>
+
+                {localTrackingMode === 'HOLISTIC_543' && (
+                  <button
+                    type="button"
+                    onClick={() => setLocalShowRoi((prev) => !prev)}
+                    aria-pressed={localShowRoi}
+                    className={`h-8 rounded border px-2 font-mono text-xs transition-colors ${
+                      localShowRoi
+                        ? 'border-pink-500/50 bg-pink-500/15 text-pink-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    ROI: {localShowRoi ? 'ON' : 'OFF'}
+                  </button>
+                )}
               </>
             )}
 
@@ -851,6 +983,11 @@ function TrackingWorkspace({
             showBodyPose={showBodyPose}
             triangulationEnabled={triangulationEnabled}
             ikEnabled={ikEnabled}
+            undistortEnabled={undistortEnabled}
+            temporalSyncRef={temporalSyncRef}
+            phase13Settings={phase13Settings}
+            phase14Settings={phase14Settings}
+            boneCalibratorRef={boneCalibratorRef}
             fusedFrameRef={fusedFrameRef}
             sandboxSnapshotGetterRef={sandboxSnapshotGetterRef}
             sharedBridge={sharedRoomProps?.sharedBridge}
@@ -996,6 +1133,40 @@ function TrackingWorkspace({
             }
             ikEnabled={ikEnabled}
             onToggleIK={() => setIkEnabled((prev) => !prev)}
+            undistortEnabled={undistortEnabled}
+            onToggleUndistort={() => setUndistortEnabled((prev) => !prev)}
+            phase13Settings={phase13Settings}
+            onUpdatePhase13Settings={setPhase13Settings}
+            syncTelemetry={fusedSummary.syncTelemetry}
+            phase14Settings={phase14Settings}
+            onUpdatePhase14Settings={setPhase14Settings}
+            boneCaptureStatus={boneCaptureStatus}
+            boneLengthDriftMm={boneLengthDriftMm}
+            onStartTPoseCalibrate={() => {
+              boneCalibratorRef.current.startCapture(performance.now());
+              setBoneCaptureStatus(
+                boneCalibratorRef.current.getStatus(performance.now())
+              );
+            }}
+            onResetBoneProfile={() => {
+              const def = boneCalibratorRef.current.resetProfile();
+              setPhase14Settings((prev) => ({ ...prev, boneProfile: def }));
+              setBoneCaptureStatus(null);
+            }}
+            onSnapFloorToFeet={() => {
+              const pose = fusedFrameRef.current?.pose3D;
+              if (!pose) return;
+              const updated = boneCalibratorRef.current.snapFloorToFeet(
+                pose.landmarks3D
+              );
+              setPhase14Settings((prev) => ({ ...prev, boneProfile: updated }));
+            }}
+            onSetFloorY={(fy) => {
+              const updated = boneCalibratorRef.current.setFloorY(fy);
+              setPhase14Settings((prev) => ({ ...prev, boneProfile: updated }));
+            }}
+            onTriggerGroupCharucoBaScan={onTriggerGroupCharucoBaScan}
+            latestRemoteCharucoObs={latestRemoteCharucoObs}
             localVideoRef={videoRef}
             localCameraRunning={isRunning}
             onLocalMarkerCorners={(corners) => {
@@ -1204,6 +1375,12 @@ export default function App(props: AppProps) {
     useState<RemoteMarkerPoseEvent | null>(null);
   const [detectorMarkerScanSignal, setDetectorMarkerScanSignal] =
     useState<DetectorMarkerScanSignal | null>(null);
+  const [latestRemoteCharucoObs, setLatestRemoteCharucoObs] = useState<
+    (CharucoObsPayload & { seq: number }) | null
+  >(null);
+  const [charucoBaScanSignal, setCharucoBaScanSignal] = useState<
+    (CharucoBaStartRequest & { seq: number }) | null
+  >(null);
 
   const socketConnRef = useRef<GroupSocketConnection | null>(null);
 
@@ -1224,6 +1401,7 @@ export default function App(props: AppProps) {
 
   const {
     streamEntriesRef,
+    temporalSyncRef,
     displayFrameStream,
     streamsSnapshot,
     activeSourceCameraId,
@@ -1243,6 +1421,8 @@ export default function App(props: AppProps) {
     removeLocalDisplayStream,
     triggerGroupMarkerScan,
     sendDetectorMarkerPose,
+    triggerGroupCharucoBaScan,
+    sendDetectorCharucoObs,
   } = useTrackingStream({
     role: activeRole,
     socketConn,
@@ -1259,6 +1439,18 @@ export default function App(props: AppProps) {
         seq: (prev?.seq ?? 0) + 1,
         markerSizeMeters: req.markerSizeMeters,
         durationMs: req.durationMs,
+      }));
+    },
+    onRemoteCharucoObs: (obs) => {
+      setLatestRemoteCharucoObs((prev) => ({
+        ...obs,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    onStartCharucoBaRequest: (req) => {
+      setCharucoBaScanSignal((prev) => ({
+        ...req,
+        seq: (prev?.seq ?? 0) + 1,
       }));
     },
   });
@@ -1475,6 +1667,7 @@ export default function App(props: AppProps) {
         <TrackingWorkspace
           groupCode="SOLO_LOCAL"
           streamEntriesRef={streamEntriesRef}
+          temporalSyncRef={temporalSyncRef}
           frameStream={displayFrameStream}
           onFramePacket={props.onFramePacket}
           streams={streamsSnapshot}
@@ -1626,6 +1819,7 @@ export default function App(props: AppProps) {
         <TrackingWorkspace
           groupCode={groupState.groupCode}
           streamEntriesRef={streamEntriesRef}
+          temporalSyncRef={temporalSyncRef}
           frameStream={displayFrameStream}
           onFramePacket={props.onFramePacket}
           streams={streamsSnapshot}
@@ -1635,6 +1829,8 @@ export default function App(props: AppProps) {
           rxTelemetry={displayRxTelemetry}
           remoteMarkerPoseEvent={remoteMarkerPoseEvent}
           onTriggerGroupMarkerScan={triggerGroupMarkerScan}
+          latestRemoteCharucoObs={latestRemoteCharucoObs}
+          onTriggerGroupCharucoBaScan={triggerGroupCharucoBaScan}
           onLocalDisplayFrame={ingestLocalDisplayFrame}
           onRemoveLocalDisplayStream={removeLocalDisplayStream}
           sharedRoomProps={{
@@ -1666,6 +1862,8 @@ export default function App(props: AppProps) {
           txMetrics={detectorMetrics}
           markerScanSignal={detectorMarkerScanSignal}
           onSendMarkerPose={sendDetectorMarkerPose}
+          charucoBaScanSignal={charucoBaScanSignal}
+          onSendCharucoObs={sendDetectorCharucoObs}
           onDetectorFrame={ingestDetectorFrame}
         />
       )}

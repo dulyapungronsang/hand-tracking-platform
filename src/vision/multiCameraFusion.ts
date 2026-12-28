@@ -5,10 +5,47 @@ import {
   type HandSlotKey,
   type MappedHand3D,
 } from '../scene/handMapping';
-import type { CameraStreamEntry, RelayedHandFramePacket } from '../types/stream';
-import type { Handedness, TrackedPose } from '../types/tracking';
+import type {
+  CameraStreamEntry,
+  FilterMode,
+  RelayedHandFramePacket,
+  SyncTelemetrySnapshot,
+} from '../types/stream';
+import {
+  EpipolarGeometryCache,
+  filterObservationsEpipolar,
+  resolveHandednessSwapsEpipolar,
+  type EpipolarCameraView,
+} from './epipolarFilter';
+import { AdaptiveKalmanFilter3D } from './kalmanFilter3D';
+import {
+  computeAdaptiveSyncDelayMs,
+  type TemporalSyncBuffer,
+} from './temporalSync';
+import type {
+  BodyBoneProfile,
+  BoneCalibrationController,
+} from './boneCalibration';
+import {
+  FootGroundingSolver,
+  type GroundingMode,
+} from './footGrounding';
+import {
+  WholeBodyIKSolver,
+  type SolvedBodyPose,
+} from './wholeBodyIK';
+import {
+  ObjectFusionEngine,
+  type TrackedObject3D,
+} from './objectFusion';
+import type {
+  FaceTrackingData,
+  Handedness,
+  TrackedPose,
+} from '../types/tracking';
 import {
   HandLandmarkFilterBank,
+  OneEuroFilter,
   OneEuroFilter3D,
 } from '../utils/oneEuroFilter';
 import type { CameraIntrinsics } from './arucoDetector';
@@ -16,6 +53,7 @@ import {
   composeEffectiveWorldMatrix,
   type CameraCalibration,
 } from './calibration';
+import type { DistortionCoeffs } from './lensCalibration';
 import {
   applyHandIK,
   createHandIKBoneState,
@@ -51,12 +89,45 @@ export interface FusedHand {
   triangulationErrorMeters?: number;
 }
 
+export interface FusedFace3D {
+  score: number;
+  headPose: {
+    position: [number, number, number];
+    quaternion: [number, number, number, number];
+  };
+  blendshapes: number[]; // 52 smoothed [0..1] ARKit blendshapes
+  landmarks3D?: Array<{ x: number; y: number; z: number }>; // optional 478 World-Space points
+  contributingCameras: string[];
+}
+
 export interface FusedHandFrame {
   timestamp: number;
   hands: FusedHand[];
   pose3D?: FusedPose3D;
+  face3D?: FusedFace3D;
+  solvedBody?: SolvedBodyPose;
+  trackedObjects3D?: TrackedObject3D[];
   activeCameraCount: number;
   meanTriangulationErrorMeters?: number | null;
+  syncTelemetry?: SyncTelemetrySnapshot;
+}
+
+export interface Phase14BodyIKOptions {
+  wholeBodyIKEnabled?: boolean;
+  wristStitchEnabled?: boolean;
+  groundingMode?: GroundingMode;
+  boneProfile?: BodyBoneProfile;
+  boneCalibrator?: BoneCalibrationController | null;
+}
+
+export interface Phase13FusionOptions {
+  temporalSync?: TemporalSyncBuffer | null;
+  temporalSyncEnabled?: boolean;
+  epipolarFilterEnabled?: boolean;
+  filterMode?: FilterMode;
+  syncDelayMode?: 'AUTO' | 'MANUAL';
+  syncDelayManualMs?: number;
+  epipolarThresholdPx?: number;
 }
 
 export interface DebugCameraPose {
@@ -144,6 +215,19 @@ interface PoseCandidateObservation {
   }>;
 }
 
+interface FaceCandidateObservation {
+  cameraId: string;
+  face: FaceTrackingData;
+  weight: number;
+}
+
+function computeFaceFrontalityWeight(face: FaceTrackingData): number {
+  const [qx, qy, qz, qw] = face.headPose.quaternion;
+  // Forward vector z-component from head quaternion: 1 - 2*(x^2 + y^2)
+  const forwardZ = Math.abs(1 - 2 * (qx * qx + qy * qy + 0 * qz * qw));
+  return Math.max(0.25, Math.min(1.0, forwardZ));
+}
+
 function createHandFusionSlot(handedness: Handedness): HandFusionSlotState {
   const slotKey: HandSlotKey = handedness === 'Left' ? 'Left' : 'Right';
   return {
@@ -196,6 +280,7 @@ interface CandidateObservation {
   isAruco: boolean;
   extrinsic?: THREE.Matrix4;
   intrinsics?: CameraIntrinsics;
+  distortion?: DistortionCoeffs;
   rawLandmarks2D?: ReadonlyArray<{ x: number; y: number; z: number }>;
 }
 
@@ -227,9 +312,21 @@ export class MultiCameraFusionEngine {
     { length: 33 },
     () => new OneEuroFilter3D({ minCutoff: 1.2, beta: 4.5, dCutoff: 1.0 })
   );
+  private readonly blendshapeFilters = Array.from(
+    { length: 52 },
+    () => new OneEuroFilter({ minCutoff: 2.2, beta: 6.0, dCutoff: 1.0 })
+  );
+  private readonly smoothedFacePos = new THREE.Vector3(0, 0.9, -0.35);
+  private readonly smoothedFaceQuat = new THREE.Quaternion();
+  private lastFaceSeenMs = -Infinity;
   private readonly singlePoseCache = createCameraTransformCache();
   private lastPoseSeenMs = -Infinity;
   private readonly filteredJoint = new THREE.Vector3();
+  private readonly epipolarCache = new EpipolarGeometryCache();
+  private readonly kalmanFilter = new AdaptiveKalmanFilter3D();
+  private readonly footGrounding = new FootGroundingSolver();
+  private readonly wholeBodyIK = new WholeBodyIKSolver();
+  private readonly objectFusion = new ObjectFusionEngine();
   private readonly tmpUp = new THREE.Vector3();
   private readonly tmpAcross = new THREE.Vector3();
   private readonly tmpX = new THREE.Vector3();
@@ -246,7 +343,10 @@ export class MultiCameraFusionEngine {
     smoothingEnabled: boolean,
     collectDebug: boolean,
     triangulationEnabled = true,
-    ikEnabled = true
+    ikEnabled = true,
+    undistortEnabled = true,
+    phase13?: Phase13FusionOptions,
+    phase14?: Phase14BodyIKOptions
   ): {
     fusedFrame: FusedHandFrame;
     worldHands: MappedHand3D[];
@@ -257,9 +357,47 @@ export class MultiCameraFusionEngine {
     this.debugPoses.length = 0;
     this.debugGhosts.length = 0;
 
+    const temporalSync = phase13?.temporalSync ?? null;
+    const temporalSyncEnabled = phase13?.temporalSyncEnabled ?? false;
+    const epipolarEnabled = phase13?.epipolarFilterEnabled ?? true;
+    const filterMode: FilterMode = phase13?.filterMode ?? 'KALMAN_3D';
+    const epipolarThresholdPx = phase13?.epipolarThresholdPx ?? 15;
+
+    let syncSpreadMs = 0;
+    let epipolarRejectedCount = 0;
+    let handednessSwapsFixed = 0;
+    let epipolarErrSum = 0;
+    let epipolarErrGroups = 0;
+    let kalmanGatedCount = 0;
+
+    let syncedMap: Map<string, { packet: RelayedHandFramePacket; weightMultiplier: number }> | null = null;
+    if (temporalSyncEnabled && temporalSync) {
+      let maxHalfRtt = 0;
+      streams.forEach((s, cid) => {
+        if (s.status === 'ONLINE' && !s.isLocal) {
+          const hr = temporalSync.clockEstimator.getHalfRttMs(cid);
+          if (hr > maxHalfRtt) maxHalfRtt = hr;
+        }
+      });
+      const delayMs =
+        phase13?.syncDelayMode === 'MANUAL' &&
+        typeof phase13.syncDelayManualMs === 'number'
+          ? phase13.syncDelayManualMs
+          : computeAdaptiveSyncDelayMs(maxHalfRtt);
+      const tTargetMs = Date.now() - delayMs;
+      const syncRes = temporalSync.sampleSynchronizedFrames(tTargetMs, MAX_PACKET_AGE_MS);
+      syncSpreadMs = syncRes.syncSpreadMs;
+      syncedMap = syncRes.samples;
+    }
+
+    if (epipolarEnabled && calibrations.size >= 2) {
+      this.epipolarCache.updateFromCalibrations(calibrations);
+    }
+
     const leftCandidates: CandidateObservation[] = [];
     const rightCandidates: CandidateObservation[] = [];
     const poseCandidates: PoseCandidateObservation[] = [];
+    const faceCandidates: FaceCandidateObservation[] = [];
     let activeCameraCount = 0;
     let maxSingleCameraHandCount = 0;
 
@@ -273,7 +411,11 @@ export class MultiCameraFusionEngine {
     // 1. Collect & transform fresh observations from all calibrated/reference cameras
     streams.forEach((entry, camId) => {
       const cal = calibrations.get(camId);
-      const isArucoCal = Boolean(cal && cal.method === 'ARUCO' && cal.intrinsics);
+      const isArucoCal = Boolean(
+        cal &&
+          (cal.method === 'ARUCO' || cal.method === 'CHARUCO_BA') &&
+          cal.intrinsics
+      );
       const isRef =
         !isArucoCal && referenceCameraId !== null && camId === referenceCameraId;
 
@@ -315,8 +457,11 @@ export class MultiCameraFusionEngine {
 
       activeCameraCount += 1;
 
-      const packet = entry.lastPacket;
-      if (packet.hands.length === 0 && !packet.pose) return;
+      const syncedSample = syncedMap?.get(camId);
+      const packet = syncedSample?.packet ?? entry.lastPacket;
+      const syncWeightMult = syncedSample?.weightMultiplier ?? 1.0;
+      if (packet.hands.length === 0 && !packet.pose && !packet.face) return;
+
       if (packet.hands.length > maxSingleCameraHandCount) {
         maxSingleCameraHandCount = packet.hands.length;
       }
@@ -328,7 +473,21 @@ export class MultiCameraFusionEngine {
           ? cache.mapper.mapPacket(packet, isMirrored, videoAspect, false)
           : [];
 
-      const freshnessDecay = Math.max(0.05, 1 - ageMs / MAX_PACKET_AGE_MS);
+      const freshnessDecay =
+        Math.max(0.05, 1 - ageMs / MAX_PACKET_AGE_MS) * syncWeightMult;
+
+      if (packet.face && packet.face.blendshapes.length >= 52) {
+        const frontality = computeFaceFrontalityWeight(packet.face);
+        const fWeight =
+          Math.max(0.05, packet.face.score * packet.face.score) *
+          freshnessDecay *
+          frontality;
+        faceCandidates.push({
+          cameraId: camId,
+          face: packet.face,
+          weight: fWeight,
+        });
+      }
 
       // Map & transform optional 33-landmark body pose into shared World Space
       if (
@@ -424,6 +583,7 @@ export class MultiCameraFusionEngine {
           isAruco: isArucoCal,
           extrinsic: cache.worldMatrix,
           intrinsics: cal?.intrinsics,
+          distortion: cal?.distortion,
           rawLandmarks2D: rawHand.landmarks,
         };
 
@@ -467,6 +627,57 @@ export class MultiCameraFusionEngine {
       }
     }
 
+    // Phase 13 Stage A: Epipolar handedness swap recovery across calibrated camera pairs
+    let finalLeftCandidates = leftCandidates;
+    let finalRightCandidates = rightCandidates;
+    if (epipolarEnabled && calibrations.size >= 2 && (leftCandidates.length > 0 || rightCandidates.length > 0)) {
+      const toEpiView = (c: CandidateObservation): EpipolarCameraView | null => {
+        if (!c.isAruco || !c.intrinsics || !c.rawLandmarks2D || c.rawLandmarks2D.length < 21) {
+          return null;
+        }
+        return {
+          cameraId: c.cameraId,
+          handedness: c.handedness,
+          score: c.score,
+          weight: c.weight,
+          intrinsics: c.intrinsics,
+          distortion: c.distortion,
+          undistortEnabled,
+          landmarks2D: c.rawLandmarks2D,
+        };
+      };
+      const leftEpi = leftCandidates.map(toEpiView).filter((v): v is EpipolarCameraView => v !== null);
+      const rightEpi = rightCandidates.map(toEpiView).filter((v): v is EpipolarCameraView => v !== null);
+      if (leftEpi.length + rightEpi.length >= 2) {
+        const swapRes = resolveHandednessSwapsEpipolar(leftEpi, rightEpi, this.epipolarCache);
+        if (swapRes.handednessSwapsFixed > 0) {
+          handednessSwapsFixed = swapRes.handednessSwapsFixed;
+          const swappedToRight = new Set(
+            swapRes.rightViews
+              .filter((v) => leftCandidates.some((c) => c.cameraId === v.cameraId))
+              .map((v) => v.cameraId)
+          );
+          const swappedToLeft = new Set(
+            swapRes.leftViews
+              .filter((v) => rightCandidates.some((c) => c.cameraId === v.cameraId))
+              .map((v) => v.cameraId)
+          );
+          const nextL: CandidateObservation[] = [];
+          const nextR: CandidateObservation[] = [];
+          for (const c of leftCandidates) {
+            if (swappedToRight.has(c.cameraId)) nextR.push({ ...c, handedness: 'Right' });
+            else nextL.push(c);
+          }
+          for (const c of rightCandidates) {
+            if (swappedToLeft.has(c.cameraId)) nextL.push({ ...c, handedness: 'Left' });
+            else nextR.push(c);
+          }
+          finalLeftCandidates = nextL;
+          finalRightCandidates = nextR;
+        }
+      }
+    }
+
     const fusedHands: FusedHand[] = [];
     const nowSec = nowMs * 0.001;
     let triErrSum = 0;
@@ -474,7 +685,19 @@ export class MultiCameraFusionEngine {
 
     for (const handedness of ['Left', 'Right'] as const) {
       const candidates =
-        handedness === 'Left' ? leftCandidates : rightCandidates;
+        handedness === 'Left' ? finalLeftCandidates : finalRightCandidates;
+      const bucketEpi =
+        epipolarEnabled && calibrations.size >= 2
+          ? this.runStageBEpipolar(candidates, epipolarThresholdPx, undistortEnabled)
+          : null;
+      if (bucketEpi) {
+        epipolarRejectedCount += bucketEpi.epipolarRejectedCount;
+        if (bucketEpi.meanEpipolarErrorPx > 0) {
+          epipolarErrSum += bucketEpi.meanEpipolarErrorPx;
+          epipolarErrGroups += 1;
+        }
+      }
+
       const fused = this.processHandBucket(
         handedness,
         candidates,
@@ -483,9 +706,28 @@ export class MultiCameraFusionEngine {
         dtSec,
         smoothingEnabled,
         triangulationEnabled,
-        ikEnabled
+        ikEnabled,
+        undistortEnabled,
+        filterMode,
+        bucketEpi?.allowedByLandmark ?? null
       );
       if (fused) {
+        if (filterMode === 'KALMAN_3D' && smoothingEnabled) {
+          kalmanGatedCount += this.kalmanFilter.filterHand(handedness, fused.landmarks3D, nowMs, {
+            confidence: fused.confidence,
+            contributingCameras: fused.contributingCameras.length,
+            triangulationErrorMeters: fused.triangulationErrorMeters,
+          });
+          const slot = this.slots[handedness];
+          for (let j = 0; j < 21; j++) {
+            slot.smoothedJoints[j].set(
+              fused.landmarks3D[j].x,
+              fused.landmarks3D[j].y,
+              fused.landmarks3D[j].z
+            );
+          }
+          this.populateMappedWorldHand(slot, fused.confidence);
+        }
         fusedHands.push(fused);
         if (
           fused.triangulated &&
@@ -505,18 +747,287 @@ export class MultiCameraFusionEngine {
       triangulationEnabled
     );
 
+    // Wrist-to-Arm Alignment: softly pull minor hand wrist drift toward Pose wrists (#15/#16)
+    // while translating all 21 joints uniformly so exact pinch distance is preserved!
+    if (fusedPose && fusedPose.landmarks3D.length >= 17) {
+      for (const fHand of fusedHands) {
+        const pWristIdx = fHand.handedness === 'Left' ? 15 : 16;
+        const pWrist = fusedPose.landmarks3D[pWristIdx];
+        if (!pWrist || pWrist.visibility < 0.55) continue;
+        const hWrist = fHand.landmarks3D[0];
+        const dx = pWrist.x - hWrist.x;
+        const dy = pWrist.y - hWrist.y;
+        const dz = pWrist.z - hWrist.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > 0.01 && dist < 0.14) {
+          const pull = 0.22;
+          const slot = this.slots[fHand.handedness];
+          for (let j = 0; j < 21; j++) {
+            fHand.landmarks3D[j].x += dx * pull;
+            fHand.landmarks3D[j].y += dy * pull;
+            fHand.landmarks3D[j].z += dz * pull;
+            slot.mappedWorldHand.joints[j].set(
+              fHand.landmarks3D[j].x,
+              fHand.landmarks3D[j].y,
+              fHand.landmarks3D[j].z
+            );
+          }
+          slot.mappedWorldHand.pinchMidpoint
+            .addVectors(
+              slot.mappedWorldHand.joints[4],
+              slot.mappedWorldHand.joints[8]
+            )
+            .multiplyScalar(0.5);
+        }
+      }
+    }
+
+    const fusedFace = this.fuseFaceCandidates(
+      faceCandidates,
+      fusedPose,
+      nowMs,
+      nowSec,
+      smoothingEnabled
+    );
+
+    if (fusedPose && filterMode === 'KALMAN_3D' && smoothingEnabled) {
+      kalmanGatedCount += this.kalmanFilter.filterPose(
+        fusedPose.landmarks3D,
+        nowMs,
+        {
+          confidence: fusedPose.confidence,
+          contributingCameras: fusedPose.contributingCameras.length,
+        }
+      );
+    }
+
+    // Phase 14: T-Pose capture feed + Foot Grounding + Whole-Body Analytical IK
+    let solvedBody: SolvedBodyPose | undefined = undefined;
+    if (fusedPose && fusedPose.landmarks3D.length >= 33) {
+      if (phase14?.boneCalibrator) {
+        phase14.boneCalibrator.ingestPoseFrame(fusedPose.landmarks3D, nowMs);
+      }
+      if (phase14?.wholeBodyIKEnabled && phase14.boneProfile) {
+        const grounding = this.footGrounding.solve(
+          fusedPose.landmarks3D,
+          phase14.boneProfile,
+          phase14.groundingMode ?? 'FOOT_LOCK',
+          nowMs,
+          dtSec
+        );
+        solvedBody = this.wholeBodyIK.solve(
+          fusedPose.landmarks3D,
+          phase14.boneProfile,
+          fusedHands,
+          grounding,
+          phase14.wristStitchEnabled ?? true,
+          dtSec
+        );
+      }
+    }
+
+    const trackedObjects3D = this.objectFusion.fuseObjects(
+      streams,
+      calibrations,
+      nowMs,
+      undistortEnabled
+    );
+
     return {
       fusedFrame: {
         timestamp: nowMs,
         hands: fusedHands,
         pose3D: fusedPose,
+        face3D: fusedFace,
+        solvedBody,
+        trackedObjects3D:
+          trackedObjects3D.length > 0 ? trackedObjects3D : undefined,
         activeCameraCount,
         meanTriangulationErrorMeters:
           triHandCount > 0 ? triErrSum / triHandCount : null,
+        syncTelemetry: {
+          syncSpreadMs: Number(syncSpreadMs.toFixed(1)),
+          epipolarRejectedCount,
+          handednessSwapsFixed,
+          meanEpipolarErrorPx:
+            epipolarErrGroups > 0
+              ? Number((epipolarErrSum / epipolarErrGroups).toFixed(1))
+              : 0,
+          kalmanGatedCount,
+        },
       },
       worldHands: this.mappedOutput,
       debugPoses: this.debugPoses,
       debugGhosts: this.debugGhosts,
+    };
+  }
+
+  /**
+   * Single-camera face mapping helper for AUTO / MANUAL modes.
+   */
+  mapSingleCameraFace(
+    face: FaceTrackingData | undefined,
+    pose: FusedPose3D | undefined,
+    nowMs: number,
+    smoothingEnabled: boolean,
+    cameraId = 'local'
+  ): FusedFace3D | undefined {
+    if (!face || face.blendshapes.length < 52) return undefined;
+    return this.fuseFaceCandidates(
+      [{ cameraId, face, weight: Math.max(0.1, face.score) }],
+      pose,
+      nowMs,
+      nowMs * 0.001,
+      smoothingEnabled
+    );
+  }
+
+  private fuseFaceCandidates(
+    candidates: readonly FaceCandidateObservation[],
+    pose: FusedPose3D | undefined,
+    nowMs: number,
+    nowSec: number,
+    smoothingEnabled: boolean
+  ): FusedFace3D | undefined {
+    if (candidates.length === 0) {
+      if (nowMs - this.lastFaceSeenMs > 350) {
+        for (let i = 0; i < 52; i++) {
+          this.blendshapeFilters[i].reset();
+        }
+      }
+      return undefined;
+    }
+
+    if (!smoothingEnabled || nowMs - this.lastFaceSeenMs > 350) {
+      for (let i = 0; i < 52; i++) {
+        this.blendshapeFilters[i].reset();
+      }
+    }
+    this.lastFaceSeenMs = nowMs;
+
+    let wSum = 0;
+    let scoreSum = 0;
+    let px = 0;
+    let py = 0;
+    let pz = 0;
+    let qx = 0;
+    let qy = 0;
+    let qz = 0;
+    let qw = 0;
+    let refQuat: THREE.Quaternion | null = null;
+    const rawBs = new Float32Array(52);
+    const contributors: string[] = [];
+
+    let bestMeshObs: FaceCandidateObservation | null = null;
+    const tmpQ = new THREE.Quaternion();
+
+    for (let i = 0; i < candidates.length; i++) {
+      const obs = candidates[i];
+      const w = obs.weight;
+      wSum += w;
+      scoreSum += obs.face.score * w;
+      contributors.push(obs.cameraId);
+
+      px += obs.face.headPose.position[0] * w;
+      py += obs.face.headPose.position[1] * w;
+      pz += obs.face.headPose.position[2] * w;
+
+      tmpQ
+        .set(
+          obs.face.headPose.quaternion[0],
+          obs.face.headPose.quaternion[1],
+          obs.face.headPose.quaternion[2],
+          obs.face.headPose.quaternion[3]
+        )
+        .normalize();
+      if (!refQuat) {
+        refQuat = tmpQ.clone();
+      } else if (refQuat.dot(tmpQ) < 0) {
+        tmpQ.set(-tmpQ.x, -tmpQ.y, -tmpQ.z, -tmpQ.w);
+      }
+      qx += tmpQ.x * w;
+      qy += tmpQ.y * w;
+      qz += tmpQ.z * w;
+      qw += tmpQ.w * w;
+
+      for (let b = 0; b < 52; b++) {
+        rawBs[b] += (obs.face.blendshapes[b] ?? 0) * w;
+      }
+
+      if (obs.face.landmarks && obs.face.landmarks.length >= 478) {
+        if (!bestMeshObs || obs.weight > bestMeshObs.weight) {
+          bestMeshObs = obs;
+        }
+      }
+    }
+
+    if (wSum <= 1e-6) return undefined;
+    const invW = 1 / wSum;
+
+    const targetPos = new THREE.Vector3(px * invW, py * invW, pz * invW);
+    const targetQuat = new THREE.Quaternion(
+      qx * invW,
+      qy * invW,
+      qz * invW,
+      qw * invW
+    ).normalize();
+
+    this.smoothedFacePos.lerp(targetPos, smoothingEnabled ? 0.35 : 1.0);
+    this.smoothedFaceQuat.slerp(targetQuat, smoothingEnabled ? 0.35 : 1.0);
+
+    const blendshapes = new Array<number>(52);
+    for (let b = 0; b < 52; b++) {
+      const avg = clampVal(rawBs[b] * invW, 0, 1);
+      blendshapes[b] = smoothingEnabled
+        ? clampVal(this.blendshapeFilters[b].filter(avg, nowSec), 0, 1)
+        : avg;
+    }
+
+    // Transform optional 478-point face mesh into World Space anchored to fused headPose / Pose nose
+    let landmarks3D: Array<{ x: number; y: number; z: number }> | undefined =
+      undefined;
+    if (bestMeshObs?.face.landmarks && bestMeshObs.face.landmarks.length >= 478) {
+      const lms = bestMeshObs.face.landmarks;
+      const anchor2D = lms[1] ?? lms[0];
+      const worldCenter =
+        pose && pose.landmarks3D[0] && pose.landmarks3D[0].visibility > 0.35
+          ? pose.landmarks3D[0]
+          : {
+              x: this.smoothedFacePos.x * 0.45,
+              y: 0.9 + this.smoothedFacePos.y * 0.35,
+              z: -0.38 + this.smoothedFacePos.z * 0.35,
+            };
+
+      const scaleFactor = 1.05;
+      landmarks3D = new Array(478);
+      for (let i = 0; i < 478; i++) {
+        const pt = lms[i];
+        landmarks3D[i] = {
+          x: worldCenter.x + (pt.x - anchor2D.x) * scaleFactor,
+          y: worldCenter.y - (pt.y - anchor2D.y) * scaleFactor,
+          z: worldCenter.z - (pt.z - anchor2D.z) * scaleFactor,
+        };
+      }
+    }
+
+    return {
+      score: scoreSum * invW,
+      headPose: {
+        position: [
+          this.smoothedFacePos.x,
+          this.smoothedFacePos.y,
+          this.smoothedFacePos.z,
+        ],
+        quaternion: [
+          this.smoothedFaceQuat.x,
+          this.smoothedFaceQuat.y,
+          this.smoothedFaceQuat.z,
+          this.smoothedFaceQuat.w,
+        ],
+      },
+      blendshapes,
+      ...(landmarks3D ? { landmarks3D } : {}),
+      contributingCameras: contributors,
     };
   }
 
@@ -930,6 +1441,36 @@ export class MultiCameraFusionEngine {
     return best;
   }
 
+  private runStageBEpipolar(
+    candidates: readonly CandidateObservation[],
+    epipolarThresholdPx: number,
+    undistortEnabled: boolean
+  ): {
+    allowedByLandmark: Array<Set<string>>;
+    epipolarRejectedCount: number;
+    meanEpipolarErrorPx: number;
+  } | null {
+    const views: EpipolarCameraView[] = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (!c.isAruco || !c.intrinsics || !c.rawLandmarks2D || c.rawLandmarks2D.length < 21) {
+        continue;
+      }
+      views.push({
+        cameraId: c.cameraId,
+        handedness: c.handedness,
+        score: c.score,
+        weight: c.weight,
+        intrinsics: c.intrinsics,
+        distortion: c.distortion,
+        undistortEnabled,
+        landmarks2D: c.rawLandmarks2D,
+      });
+    }
+    if (views.length < 2) return null;
+    return filterObservationsEpipolar(views, this.epipolarCache, epipolarThresholdPx, 21);
+  }
+
   private processHandBucket(
     handedness: Handedness,
     candidates: readonly CandidateObservation[],
@@ -938,7 +1479,10 @@ export class MultiCameraFusionEngine {
     dtSec: number,
     smoothingEnabled: boolean,
     triangulationEnabled: boolean,
-    ikEnabled: boolean
+    ikEnabled: boolean,
+    undistortEnabled = true,
+    filterMode: FilterMode = 'KALMAN_3D',
+    allowedByLandmark: Array<Set<string>> | null = null
   ): FusedHand | null {
     const slot = this.slots[handedness];
     const leader = this.findHighestWeight(candidates);
@@ -947,6 +1491,9 @@ export class MultiCameraFusionEngine {
     if (!leader) {
       const missingMs = nowMs - slot.lastValidSeenMs;
       if (missingMs <= POSE_HOLD_GRACE_MS) {
+        if (filterMode === 'KALMAN_3D' && smoothingEnabled) {
+          this.kalmanFilter.predictHandOcclusion(handedness, slot.smoothedJoints, nowMs);
+        }
         this.populateMappedWorldHand(slot, slot.lastConfidence);
         this.mappedOutput.push(slot.mappedWorldHand);
         return this.buildFusedHandOutput(
@@ -961,6 +1508,7 @@ export class MultiCameraFusionEngine {
 
       if (missingMs > 250) {
         slot.filterBank.reset();
+        this.kalmanFilter.resetHand(handedness);
         slot.ikBoneState.initialized = false;
         slot.prevCameraSignature = '';
         for (let i = 0; i < 21; i++) {
@@ -1028,6 +1576,8 @@ export class MultiCameraFusionEngine {
             weight: obs.weight,
             extrinsic: obs.extrinsic,
             intrinsics: obs.intrinsics,
+            distortion: obs.distortion,
+            undistortEnabled,
           });
         }
       }
@@ -1036,6 +1586,15 @@ export class MultiCameraFusionEngine {
         const triRes = triangulateHand21(arucoViews, this.triangulatedPts);
         if (triRes) {
           for (let j = 0; j < 21; j++) {
+            const allowed = allowedByLandmark?.[j];
+            if (allowed && allowed.size === 1) {
+              const keepId = allowed.values().next().value;
+              const keepObs = inliers.find((o) => o.cameraId === keepId);
+              if (keepObs) {
+                this.rawBlended[j].copy(keepObs.worldJoints[j]);
+                continue;
+              }
+            }
             this.rawBlended[j].copy(triRes.points[j]);
           }
           triangulated = true;
@@ -1065,13 +1624,14 @@ export class MultiCameraFusionEngine {
 
     const handoffDecay = Math.exp(-Math.max(dtSec, 0.001) / HANDOFF_TAU_SEC);
 
-    if (!smoothingEnabled) {
+    const useOneEuro = smoothingEnabled && filterMode === 'ONE_EURO';
+    if (!useOneEuro) {
       slot.filterBank.reset();
     }
 
     for (let j = 0; j < 21; j++) {
       const rawPt = this.rawBlended[j];
-      if (smoothingEnabled) {
+      if (useOneEuro) {
         slot.filterBank.joints[j].filterInto(
           rawPt.x,
           rawPt.y,

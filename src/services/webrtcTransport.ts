@@ -10,6 +10,11 @@ export const MAX_DC_BUFFERED_AMOUNT = 16384; // 16 KB backpressure drop threshol
 const PING_MARKER = 0xfe;
 const PONG_MARKER = 0xfd;
 const PROBE_BYTE_LENGTH = 9;
+const CLOCK_PING_MARKER = 0xfc;
+const CLOCK_PONG_MARKER = 0xfb;
+const CLOCK_PING_LENGTH = 9;
+const CLOCK_PONG_LENGTH = 17;
+const CLOCK_PING_INTERVAL_MS = 2500;
 const P2P_PING_INTERVAL_MS = 3000;
 const HANDSHAKE_TIMEOUT_MS = 8000;
 const RETRY_BACKOFF_MS = 5000;
@@ -55,6 +60,23 @@ function buildPongFromPing(pingBuf: ArrayBuffer): ArrayBuffer {
   return pong;
 }
 
+function buildClockPingBuffer(t1DispMs: number): ArrayBuffer {
+  const buf = new ArrayBuffer(CLOCK_PING_LENGTH);
+  const view = new DataView(buf);
+  view.setUint8(0, CLOCK_PING_MARKER);
+  view.setFloat64(1, t1DispMs, true);
+  return buf;
+}
+
+function buildClockPongBuffer(t1DispMs: number, t2DetMs: number): ArrayBuffer {
+  const buf = new ArrayBuffer(CLOCK_PONG_LENGTH);
+  const view = new DataView(buf);
+  view.setUint8(0, CLOCK_PONG_MARKER);
+  view.setFloat64(1, t1DispMs, true);
+  view.setFloat64(9, t2DetMs, true);
+  return buf;
+}
+
 function normalizeMessageToArrayBuffer(
   data: unknown
 ): ArrayBuffer | null {
@@ -84,8 +106,39 @@ function normalizeMessageToArrayBuffer(
 function handleProbePacket(
   buf: ArrayBuffer,
   dc: RTCDataChannel,
-  onHalfRttMs: (halfRttMs: number) => void
+  onHalfRttMs: (halfRttMs: number) => void,
+  onClockPong?: (t1DispMs: number, t2DetMs: number, t3DispMs: number) => void
 ): boolean {
+  // Phase 13: NTP-lite clock ping (9 bytes: 0xFC + float64 t1Disp)
+  if (buf.byteLength === CLOCK_PING_LENGTH) {
+    const view = new DataView(buf);
+    if (view.getUint8(0) === CLOCK_PING_MARKER) {
+      if (
+        dc.readyState === 'open' &&
+        dc.bufferedAmount <= MAX_DC_BUFFERED_AMOUNT
+      ) {
+        try {
+          const t1Disp = view.getFloat64(1, true);
+          dc.send(buildClockPongBuffer(t1Disp, Date.now()));
+        } catch {
+          // Channel closing
+        }
+      }
+      return true;
+    }
+  }
+
+  // Phase 13: NTP-lite clock pong (17 bytes: 0xFB + float64 t1Disp + float64 t2Det)
+  if (buf.byteLength === CLOCK_PONG_LENGTH) {
+    const view = new DataView(buf);
+    if (view.getUint8(0) === CLOCK_PONG_MARKER) {
+      const t1Disp = view.getFloat64(1, true);
+      const t2Det = view.getFloat64(9, true);
+      onClockPong?.(t1Disp, t2Det, Date.now());
+      return true;
+    }
+  }
+
   if (buf.byteLength !== PROBE_BYTE_LENGTH) return false;
   const view = new DataView(buf);
   const marker = view.getUint8(0);
@@ -573,6 +626,12 @@ interface DisplayPeerEntry {
 
 export interface DisplayWebRtcReceiverCallbacks {
   onBinaryFrame: (envelope: DisplayP2PFrameEnvelope) => void;
+  onClockSample?: (
+    cameraId: string,
+    t1DispMs: number,
+    t2DetMs: number,
+    t3DispMs: number
+  ) => void;
 }
 
 /**
@@ -686,11 +745,34 @@ export class DisplayWebRtcReceiver {
             }
           }
         };
+        const sendClockPing = () => {
+          if (
+            dc.readyState === 'open' &&
+            dc.bufferedAmount <= MAX_DC_BUFFERED_AMOUNT
+          ) {
+            try {
+              dc.send(buildClockPingBuffer(Date.now()));
+            } catch {
+              // Ignore
+            }
+          }
+        };
         sendPing();
+        sendClockPing();
         peerEntry.pingTimerId = window.setInterval(
           sendPing,
           P2P_PING_INTERVAL_MS
         );
+        // Reuse clock ping inside a lightweight paired interval
+        const clockTimer = window.setInterval(
+          sendClockPing,
+          CLOCK_PING_INTERVAL_MS
+        );
+        const origClose = dc.onclose;
+        dc.onclose = (closeEv) => {
+          window.clearInterval(clockTimer);
+          origClose?.call(dc, closeEv);
+        };
       };
 
       dc.onmessage = (msgEv) => {
@@ -698,13 +780,25 @@ export class DisplayWebRtcReceiver {
         const buf = normalizeMessageToArrayBuffer(msgEv.data);
         if (!buf) return;
 
-        // Check 9-byte ping/pong probe (`0xFE` -> echo `0xFD`, `0xFD` -> sample RTT/2)
-        const wasProbe = handleProbePacket(buf, dc, (halfRttMs) => {
-          peerEntry.p2pHalfRttMs =
-            peerEntry.p2pHalfRttMs === null
-              ? halfRttMs
-              : peerEntry.p2pHalfRttMs * 0.65 + halfRttMs * 0.35;
-        });
+        // Check 9-byte RTT probe (`0xFE`/`0xFD`) & NTP-lite clock probe (`0xFC`/`0xFB`)
+        const wasProbe = handleProbePacket(
+          buf,
+          dc,
+          (halfRttMs) => {
+            peerEntry.p2pHalfRttMs =
+              peerEntry.p2pHalfRttMs === null
+                ? halfRttMs
+                : peerEntry.p2pHalfRttMs * 0.65 + halfRttMs * 0.35;
+          },
+          (t1Disp, t2Det, t3Disp) => {
+            this.callbacks.onClockSample?.(
+              peerEntry.cameraId,
+              t1Disp,
+              t2Det,
+              t3Disp
+            );
+          }
+        );
         if (wasProbe) return;
 
         this.callbacks.onBinaryFrame({

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { SharedRoomBridge } from '../hooks/useSharedRoom';
 import { AirDrawingEngine } from '../scene/airDrawing';
+import { FaceModelManager } from '../scene/faceModel';
 import { GestureRecognizer } from '../scene/gestureRecognizer';
 import { GrabController, type GrabState } from '../scene/grabController';
 import {
@@ -12,6 +13,9 @@ import {
 import { HandModelManager } from '../scene/handModel';
 import { PhysicsWorld } from '../scene/physicsWorld';
 import { PoseModelManager } from '../scene/poseModel';
+import { TrackedObjectsModelManager } from '../scene/trackedObjectsModel';
+import { AccuracyBenchmarkSuite } from '../vision/benchmarkSuite';
+import BenchmarkPanel from './BenchmarkPanel';
 import { RemoteHandsManager } from '../scene/remoteHands';
 import { SandboxObjectManager } from '../scene/sandboxObjects';
 import {
@@ -24,9 +28,27 @@ import {
 } from '../types/sandbox';
 import type {
   CameraStreamEntry,
+  Phase13SyncSettings,
   RelayedHandFramePacket,
 } from '../types/stream';
-import type { HandFrameStream } from '../types/tracking';
+import type { TemporalSyncBuffer } from '../vision/temporalSync';
+import type {
+  BodyBoneProfile,
+  BoneCalibrationController,
+} from '../vision/boneCalibration';
+import type { GroundingMode } from '../vision/footGrounding';
+
+export interface Phase14Settings {
+  wholeBodyIKEnabled: boolean;
+  wristStitchEnabled: boolean;
+  groundingMode: GroundingMode;
+  boneProfile: BodyBoneProfile;
+}
+import type {
+  FaceMode,
+  HandFrameStream,
+} from '../types/tracking';
+import { ARKIT_BLENDSHAPE_NAMES } from '../types/tracking';
 import type { CameraCalibration } from '../vision/calibration';
 import {
   applyHandIK,
@@ -55,6 +77,11 @@ export interface Scene3DProps {
   showBodyPose?: boolean;
   triangulationEnabled?: boolean;
   ikEnabled?: boolean;
+  undistortEnabled?: boolean;
+  temporalSyncRef?: React.MutableRefObject<TemporalSyncBuffer>;
+  phase13Settings?: Phase13SyncSettings;
+  phase14Settings?: Phase14Settings;
+  boneCalibratorRef?: React.MutableRefObject<BoneCalibrationController>;
   fusedFrameRef?: React.MutableRefObject<FusedHandFrame | null>;
   sandboxSnapshotGetterRef?: React.MutableRefObject<
     (() => SandboxSceneSnapshot) | null
@@ -89,6 +116,11 @@ export default function Scene3D({
   showBodyPose = true,
   triangulationEnabled = true,
   ikEnabled = true,
+  undistortEnabled = true,
+  temporalSyncRef,
+  phase13Settings,
+  phase14Settings,
+  boneCalibratorRef,
   fusedFrameRef,
   sandboxSnapshotGetterRef,
   sharedBridge,
@@ -110,6 +142,20 @@ export default function Scene3D({
     DEFAULT_BRUSH_RADIUS
   );
   const [pinchToDraw, setPinchToDrawState] = useState<boolean>(false);
+  const [faceMode, setFaceMode] = useState<FaceMode>('BOTH');
+  const [showRealProps, setShowRealProps] = useState<boolean>(true);
+  const [propColliders, setPropColliders] = useState<boolean>(false);
+  const showRealPropsRef = useRef(showRealProps);
+  showRealPropsRef.current = showRealProps;
+  const propCollidersRef = useRef(propColliders);
+  propCollidersRef.current = propColliders;
+  const benchmarkSuiteRef = useRef<AccuracyBenchmarkSuite>(
+    new AccuracyBenchmarkSuite()
+  );
+  const [bsPanelOpen, setBsPanelOpen] = useState<boolean>(false);
+  const [topBlendshapes, setTopBlendshapes] = useState<
+    Array<{ name: string; value: number }>
+  >([]);
   const [sandboxTelemetry, setSandboxTelemetry] = useState<SandboxHudTelemetry>(
     {
       leftGesture: 'NONE',
@@ -132,8 +178,14 @@ export default function Scene3D({
   const referenceCamRef = useRef(referenceCameraId);
   const debugOverlayRef = useRef(debugCalibrationOverlay);
   const showBodyPoseRef = useRef(showBodyPose);
+  const faceModeRef = useRef<FaceMode>(faceMode);
   const triangulationRef = useRef(triangulationEnabled);
   const ikRef = useRef(ikEnabled);
+  const undistortRef = useRef(undistortEnabled);
+  const phase13SettingsRef = useRef(phase13Settings);
+  phase13SettingsRef.current = phase13Settings;
+  const phase14SettingsRef = useRef(phase14Settings);
+  phase14SettingsRef.current = phase14Settings;
   const onGrabStateChangeRef = useRef(onGrabStateChange);
   const sharedBridgeRef = useRef<SharedRoomBridge | undefined>(sharedBridge);
   const actionsRef = useRef<ImperativeSandboxActions | null>(null);
@@ -146,8 +198,10 @@ export default function Scene3D({
   referenceCamRef.current = referenceCameraId;
   debugOverlayRef.current = debugCalibrationOverlay;
   showBodyPoseRef.current = showBodyPose;
+  faceModeRef.current = faceMode;
   triangulationRef.current = triangulationEnabled;
   ikRef.current = ikEnabled;
+  undistortRef.current = undistortEnabled;
   onGrabStateChangeRef.current = onGrabStateChange;
   sharedBridgeRef.current = sharedBridge;
 
@@ -217,6 +271,11 @@ export default function Scene3D({
     const handModels = new HandModelManager(scene);
     const remoteHands = new RemoteHandsManager(scene);
     const poseModel = new PoseModelManager(scene);
+    const faceModel = new FaceModelManager(scene);
+    const trackedPropsModel = new TrackedObjectsModelManager(
+      scene,
+      physicsWorld.world
+    );
     const handMapper = new HandWorkspaceMapper();
     const fusionEngine = new MultiCameraFusionEngine();
     const grabController = new GrabController();
@@ -384,6 +443,7 @@ export default function Scene3D({
     let lastMode = sourceModeRef.current;
     let lastHudCommitMs = 0;
     let peaceSpawnCycle = 0;
+    let latestBlendshapesRef: number[] | null = null;
 
     const getSnapshot = (): SandboxSceneSnapshot => ({
       timestamp: Date.now(),
@@ -447,9 +507,16 @@ export default function Scene3D({
         streamEntriesRef?.current &&
         calibrationsRef?.current
       ) {
+        const suite = benchmarkSuiteRef.current;
+        const replayStreams = suite.buildReplayStreams(nowMs);
+        const activeStreams = replayStreams ?? streamEntriesRef.current;
+        if (!replayStreams) {
+          suite.captureLiveStreamsIfRecording(activeStreams, nowMs);
+        }
+
         const { fusedFrame, worldHands, debugPoses, debugGhosts } =
           fusionEngine.fuseFrame(
-            streamEntriesRef.current,
+            activeStreams,
             calibrationsRef.current,
             referenceCamRef.current,
             nowMs,
@@ -458,12 +525,45 @@ export default function Scene3D({
             smoothingRef.current,
             debugOverlayRef.current,
             triangulationRef.current,
-            ikRef.current
+            ikRef.current,
+            undistortRef.current,
+            {
+              temporalSync: temporalSyncRef?.current ?? null,
+              temporalSyncEnabled:
+                phase13SettingsRef.current?.temporalSyncEnabled ?? true,
+              epipolarFilterEnabled:
+                phase13SettingsRef.current?.epipolarFilterEnabled ?? true,
+              filterMode:
+                phase13SettingsRef.current?.filterMode ?? 'KALMAN_3D',
+              syncDelayMode:
+                phase13SettingsRef.current?.syncDelayMode ?? 'AUTO',
+              syncDelayManualMs:
+                phase13SettingsRef.current?.syncDelayManualMs ?? 30,
+              epipolarThresholdPx:
+                phase13SettingsRef.current?.epipolarThresholdPx ?? 15,
+            },
+            phase14SettingsRef.current
+              ? {
+                  wholeBodyIKEnabled:
+                    phase14SettingsRef.current.wholeBodyIKEnabled,
+                  wristStitchEnabled:
+                    phase14SettingsRef.current.wristStitchEnabled,
+                  groundingMode: phase14SettingsRef.current.groundingMode,
+                  boneProfile: phase14SettingsRef.current.boneProfile,
+                  boneCalibrator: boneCalibratorRef?.current ?? null,
+                }
+              : undefined
           );
 
         if (fusedFrameRef) {
           fusedFrameRef.current = fusedFrame;
         }
+        benchmarkSuiteRef.current.pushFrame(fusedFrame, dtSec * 1000);
+        trackedPropsModel.update(
+          fusedFrame.trackedObjects3D,
+          showRealPropsRef.current,
+          propCollidersRef.current
+        );
 
         latestMappedHands = worldHands;
         if (worldHands.length > 0) {
@@ -472,7 +572,21 @@ export default function Scene3D({
         }
 
         if (showBodyPoseRef.current && fusedFrame.pose3D) {
-          poseModel.ingestPose(fusedFrame.pose3D, nowMs);
+          poseModel.ingestPose(
+            fusedFrame.pose3D,
+            nowMs,
+            fusedFrame.solvedBody
+          );
+        }
+
+        if (fusedFrame.face3D) {
+          faceModel.ingestFace(
+            fusedFrame.face3D,
+            fusedFrame.pose3D,
+            nowMs,
+            fusedFrame.solvedBody
+          );
+          latestBlendshapesRef = fusedFrame.face3D.blendshapes;
         }
 
         handModels.updateDebugCalibration(
@@ -505,8 +619,9 @@ export default function Scene3D({
           grabController.ingestMappedHands(latestMappedHands, packet.timestamp);
           handModels.ingestPacketHands(latestMappedHands, packet.timestamp);
 
+          let singlePose3D = undefined;
           if (showBodyPoseRef.current && packet.pose) {
-            const singlePose3D = fusionEngine.mapSingleCameraPose(
+            singlePose3D = fusionEngine.mapSingleCameraPose(
               packet,
               latestMappedHands,
               packetMirrored,
@@ -515,6 +630,20 @@ export default function Scene3D({
               smoothingRef.current
             );
             poseModel.ingestPose(singlePose3D, nowMs);
+          }
+
+          if (packet.face) {
+            const singleFace3D = fusionEngine.mapSingleCameraFace(
+              packet.face,
+              singlePose3D,
+              nowMs,
+              smoothingRef.current,
+              packet.cameraId
+            );
+            if (singleFace3D) {
+              faceModel.ingestFace(singleFace3D, singlePose3D, nowMs);
+              latestBlendshapesRef = singleFace3D.blendshapes;
+            }
           }
         } else if (!packet) {
           latestMappedHands = [];
@@ -535,7 +664,34 @@ export default function Scene3D({
             smoothingRef.current,
             true,
             triangulationRef.current,
-            ikRef.current
+            ikRef.current,
+            undistortRef.current,
+            {
+              temporalSync: temporalSyncRef?.current ?? null,
+              temporalSyncEnabled:
+                phase13SettingsRef.current?.temporalSyncEnabled ?? true,
+              epipolarFilterEnabled:
+                phase13SettingsRef.current?.epipolarFilterEnabled ?? true,
+              filterMode:
+                phase13SettingsRef.current?.filterMode ?? 'KALMAN_3D',
+              syncDelayMode:
+                phase13SettingsRef.current?.syncDelayMode ?? 'AUTO',
+              syncDelayManualMs:
+                phase13SettingsRef.current?.syncDelayManualMs ?? 30,
+              epipolarThresholdPx:
+                phase13SettingsRef.current?.epipolarThresholdPx ?? 15,
+            },
+            phase14SettingsRef.current
+              ? {
+                  wholeBodyIKEnabled:
+                    phase14SettingsRef.current.wholeBodyIKEnabled,
+                  wristStitchEnabled:
+                    phase14SettingsRef.current.wristStitchEnabled,
+                  groundingMode: phase14SettingsRef.current.groundingMode,
+                  boneProfile: phase14SettingsRef.current.boneProfile,
+                  boneCalibrator: boneCalibratorRef?.current ?? null,
+                }
+              : undefined
           );
           handModels.updateDebugCalibration(true, debugPoses, debugGhosts);
         } else {
@@ -636,6 +792,7 @@ export default function Scene3D({
 
       handModels.updateFrameState(nowMs, handModes);
       poseModel.updateVisibility(nowMs, showBodyPoseRef.current);
+      faceModel.updateFrameState(nowMs, faceModeRef.current);
       controls.update();
       renderer.render(scene, camera);
 
@@ -645,7 +802,7 @@ export default function Scene3D({
         onGrabStateChangeRef.current?.(grabState);
       }
 
-      // Throttle SandboxToolbar React HUD commits to ~5.5 Hz
+      // Throttle SandboxToolbar & Blendshapes Live Meter React commits to ~5.5 Hz
       if (nowMs - lastHudCommitMs >= SANDBOX_HUD_INTERVAL_MS) {
         lastHudCommitMs = nowMs;
         setSandboxTelemetry({
@@ -658,6 +815,17 @@ export default function Scene3D({
           strokeCount: airDrawing.getStrokeCount(),
           gravityEnabled: sandboxObjects.isGravityEnabled(),
         });
+
+        if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
+          const ranked = latestBlendshapesRef
+            .map((value, idx) => ({
+              name: ARKIT_BLENDSHAPE_NAMES[idx],
+              value,
+            }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 6);
+          setTopBlendshapes(ranked);
+        }
       }
 
       rafId = requestAnimationFrame(animate);
@@ -678,6 +846,8 @@ export default function Scene3D({
       airDrawing.dispose();
       handModels.dispose();
       poseModel.dispose();
+      faceModel.dispose();
+      trackedPropsModel.dispose();
       sandboxObjects.dispose();
       physicsWorld.dispose();
       renderer.dispose();
@@ -732,6 +902,100 @@ export default function Scene3D({
         onClearStrokes={() => actionsRef.current?.clearStrokes()}
         telemetry={sandboxTelemetry}
       />
+
+      {/* Phase 15 Real Props & Colliders Pills */}
+      <div className="pointer-events-auto absolute right-3 top-3 z-10 flex items-center gap-1.5 font-mono text-[9px]">
+        <button
+          type="button"
+          onClick={() => setShowRealProps((p) => !p)}
+          className={`rounded border px-2 py-1 font-semibold backdrop-blur ${
+            showRealProps
+              ? 'border-cyan-500/50 bg-cyan-950/70 text-cyan-300'
+              : 'border-zinc-700 bg-zinc-950/80 text-zinc-400'
+          }`}
+        >
+          PROPS: {showRealProps ? 'ON' : 'OFF'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setPropColliders((p) => !p)}
+          className={`rounded border px-2 py-1 font-semibold backdrop-blur ${
+            propColliders
+              ? 'border-amber-500/50 bg-amber-950/70 text-amber-300'
+              : 'border-zinc-700 bg-zinc-950/80 text-zinc-400'
+          }`}
+        >
+          COLLIDERS: {propColliders ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      {/* Phase 15 Benchmark & Deterministic Replay Panel */}
+      {calibrationsRef && (
+        <BenchmarkPanel
+          suiteRef={benchmarkSuiteRef}
+          calibrationsRef={calibrationsRef}
+        />
+      )}
+
+      {/* Phase 11 Face Mode Switch & Collapsible Blendshapes Live Meter */}
+      <div className="pointer-events-auto absolute bottom-12 right-3 z-10 w-60 rounded border border-zinc-800 bg-zinc-950/90 font-mono text-[10px] text-zinc-200 shadow-xl backdrop-blur">
+        <div className="flex items-center justify-between gap-1 border-b border-zinc-800 px-2.5 py-1.5">
+          <button
+            type="button"
+            onClick={() => setBsPanelOpen((p) => !p)}
+            className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-zinc-300 hover:text-zinc-100"
+          >
+            <span className="text-zinc-500">{bsPanelOpen ? '▼' : '▶'}</span>
+            <span>FACE 52 BS</span>
+          </button>
+
+          <div className="flex items-center gap-0.5">
+            {(['OFF', 'HEAD', 'MESH_478', 'BOTH'] as const).map((fm) => (
+              <button
+                key={fm}
+                type="button"
+                onClick={() => setFaceMode(fm)}
+                className={`rounded px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                  faceMode === fm
+                    ? 'bg-cyan-500/25 text-cyan-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                {fm === 'MESH_478' ? 'MESH' : fm}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {bsPanelOpen && (
+          <div className="space-y-1.5 p-2.5">
+            {topBlendshapes.length === 0 ? (
+              <div className="text-[9px] text-zinc-500">
+                No face blendshapes received yet (enable HOLISTIC 543).
+              </div>
+            ) : (
+              topBlendshapes.map((item) => (
+                <div key={item.name} className="space-y-0.5">
+                  <div className="flex justify-between text-[9px]">
+                    <span className="truncate text-zinc-300">{item.name}</span>
+                    <span className="text-cyan-300">
+                      {Math.round(item.value * 100)}%
+                    </span>
+                  </div>
+                  <div className="h-1 w-full overflow-hidden rounded bg-zinc-800">
+                    <div
+                      className="h-full bg-cyan-400 transition-all duration-75"
+                      style={{
+                        width: `${Math.min(100, Math.round(item.value * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

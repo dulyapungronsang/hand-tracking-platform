@@ -21,6 +21,7 @@ export interface CameraStreamEntry {
   status: CameraStreamStatus;
   fps: number;
   latencyMs: number;
+  clockOffsetMs?: number;
   handCount: number;
   avgConfidence: number;
   lastReceivedAt: number;
@@ -48,4 +49,23 @@ export interface DetectorTransmitMetrics {
 export interface DisplayReceiveTelemetry {
   bytesPerFrame: number;
   bandwidthKBps: number;
+}
+
+export type FilterMode = 'KALMAN_3D' | 'ONE_EURO';
+
+export interface SyncTelemetrySnapshot {
+  syncSpreadMs: number;
+  epipolarRejectedCount: number;
+  handednessSwapsFixed: number;
+  meanEpipolarErrorPx: number;
+  kalmanGatedCount: number;
+}
+
+export interface Phase13SyncSettings {
+  temporalSyncEnabled: boolean;
+  epipolarFilterEnabled: boolean;
+  filterMode: FilterMode;
+  syncDelayMode: 'AUTO' | 'MANUAL';
+  syncDelayManualMs: number; // 15..80ms
+  epipolarThresholdPx: number; // 8..30px
 }

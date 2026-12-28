@@ -1,5 +1,86 @@
 export type Handedness = 'Left' | 'Right';
-export type TrackingMode = 'HANDS_ONLY' | 'HANDS_AND_POSE';
+export type TrackingMode = 'HANDS_ONLY' | 'HANDS_AND_POSE' | 'HOLISTIC_543';
+export type ModelTier = 'LITE' | 'FULL';
+export type FaceMode = 'OFF' | 'HEAD' | 'MESH_478' | 'BOTH';
+
+/**
+ * Canonical 52 ARKit / MediaPipe Face Blendshape names mapped strictly by index 0..51.
+ * Never transmit string names over the network.
+ */
+export const ARKIT_BLENDSHAPE_NAMES = [
+  'browDownLeft',
+  'browDownRight',
+  'browInnerUp',
+  'browOuterUpLeft',
+  'browOuterUpRight',
+  'cheekPuff',
+  'cheekSquintLeft',
+  'cheekSquintRight',
+  'eyeBlinkLeft',
+  'eyeBlinkRight',
+  'eyeLookDownLeft',
+  'eyeLookDownRight',
+  'eyeLookInLeft',
+  'eyeLookInRight',
+  'eyeLookOutLeft',
+  'eyeLookOutRight',
+  'eyeLookUpLeft',
+  'eyeLookUpRight',
+  'eyeSquintLeft',
+  'eyeSquintRight',
+  'eyeWideLeft',
+  'eyeWideRight',
+  'jawForward',
+  'jawLeft',
+  'jawOpen',
+  'jawRight',
+  'mouthClose',
+  'mouthDimpleLeft',
+  'mouthDimpleRight',
+  'mouthFrownLeft',
+  'mouthFrownRight',
+  'mouthFunnel',
+  'mouthLeft',
+  'mouthLowerDownLeft',
+  'mouthLowerDownRight',
+  'mouthPressLeft',
+  'mouthPressRight',
+  'mouthPucker',
+  'mouthRight',
+  'mouthRollLower',
+  'mouthRollUpper',
+  'mouthShrugLower',
+  'mouthShrugUpper',
+  'mouthSmileLeft',
+  'mouthSmileRight',
+  'mouthStretchLeft',
+  'mouthStretchRight',
+  'mouthUpperUpLeft',
+  'mouthUpperUpRight',
+  'noseSneerLeft',
+  'noseSneerRight',
+  'tongueOut',
+] as const;
+
+export type ArkitBlendshapeName = (typeof ARKIT_BLENDSHAPE_NAMES)[number];
+
+export interface FaceTrackingData {
+  score: number;
+  headPose: {
+    position: [number, number, number];
+    quaternion: [number, number, number, number];
+  };
+  blendshapes: number[]; // length 52, values [0..1] ordered by ARKIT_BLENDSHAPE_NAMES
+  landmarks?: Array<{ x: number; y: number; z: number }>; // optional 478 normalized points
+}
+
+export interface RoiBox2D {
+  label: 'FACE' | 'LEFT_HAND' | 'RIGHT_HAND';
+  x: number; // normalized [0..1] left
+  y: number; // normalized [0..1] top
+  w: number; // normalized [0..1] width
+  h: number; // normalized [0..1] height
+}
 
 export interface Point3D {
   x: number;
@@ -27,6 +108,15 @@ export interface TrackedHand {
   worldLandmarks: Array<{ x: number; y: number; z: number }>; // 21 metric 3D points
 }
 
+export interface DetectedObject2D {
+  classId: number;
+  score: number;
+  cx: number; // normalized [0..1]
+  cy: number; // normalized [0..1]
+  w: number;  // normalized [0..1]
+  h: number;  // normalized [0..1]
+}
+
 export interface HandFramePacket {
   timestamp: number;
   cameraId: string;
@@ -37,6 +127,9 @@ export interface HandFramePacket {
     worldLandmarks: Array<{ x: number; y: number; z: number }>; // 21 metric 3D points
   }>;
   pose?: TrackedPose;
+  face?: FaceTrackingData;
+  roiBoxes?: RoiBox2D[];
+  objects?: DetectedObject2D[];
 }
 
 export type HandFrameListener = (packet: HandFramePacket) => void;

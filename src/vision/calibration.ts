@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { HandWorkspaceMapper } from '../scene/handMapping';
 import type { RelayedHandFramePacket } from '../types/stream';
 import type { CameraIntrinsics } from './arucoDetector';
+import type { DistortionCoeffs } from './lensCalibration';
 
-export type CalibrationMethod = 'PALM' | 'ARUCO';
+export type CalibrationMethod = 'PALM' | 'ARUCO' | 'CHARUCO_BA';
 
 export interface ManualCalibrationTrim {
   offsetX: number;
@@ -26,6 +27,7 @@ export interface CameraCalibration {
   method?: CalibrationMethod;
   matrixElements: number[]; // 16-element column-major Three.js Matrix4
   intrinsics?: CameraIntrinsics;
+  distortion?: DistortionCoeffs;
   reprojectionErrorPx?: number;
   markerSizeMeters?: number;
   residualErrorMeters: number;
@@ -294,6 +296,31 @@ export function createArucoCameraCalibration(params: {
   };
 }
 
+export function createCharucoBaCameraCalibration(params: {
+  cameraId: string;
+  extrinsicElements: number[];
+  intrinsics: CameraIntrinsics;
+  distortion?: DistortionCoeffs;
+  reprojectionErrorPx: number;
+  sampleCount?: number;
+  existingTrim?: ManualCalibrationTrim;
+}): CameraCalibration {
+  return {
+    cameraId: params.cameraId,
+    referenceCameraId: 'CHARUCO_BA_ORIGIN',
+    isReference: false,
+    method: 'CHARUCO_BA',
+    matrixElements: [...params.extrinsicElements],
+    intrinsics: { ...params.intrinsics },
+    ...(params.distortion ? { distortion: { ...params.distortion } } : {}),
+    reprojectionErrorPx: params.reprojectionErrorPx,
+    residualErrorMeters: 0,
+    sampleCount: params.sampleCount ?? 1,
+    calibratedAt: Date.now(),
+    trim: { ...(params.existingTrim ?? ZERO_CALIBRATION_TRIM) },
+  };
+}
+
 /**
  * Composes the effective Camera -> World Matrix4 including manual fine-tune offsets
  * (`offsetX`, `offsetY`, `offsetZ`, `yawDeg`).
@@ -302,7 +329,11 @@ export function composeEffectiveWorldMatrix(
   calibration: CameraCalibration,
   outMatrix: THREE.Matrix4
 ): THREE.Matrix4 {
-  if (calibration.isReference && calibration.method !== 'ARUCO') {
+  if (
+    calibration.isReference &&
+    calibration.method !== 'ARUCO' &&
+    calibration.method !== 'CHARUCO_BA'
+  ) {
     return outMatrix.identity();
   }
 

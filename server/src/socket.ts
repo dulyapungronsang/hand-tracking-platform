@@ -10,7 +10,7 @@ import {
 
 const DISPLAY_DISCONNECT_GRACE_MS = 10_000;
 const MAX_FRAME_PAYLOAD_BYTES = 16 * 1024; // 16 KB hard limit (JSON fallback)
-const MAX_BIN_FRAME_BYTES = 4096; // 4 KB strict limit (Binary codec)
+const MAX_BIN_FRAME_BYTES = 8192; // 8 KB strict limit (Binary Codec v2 w/ Holistic 478 mesh)
 const MAX_SHARED_HAND_BYTES = 4096; // 4 KB strict limit (Shared 3D Room hand pose)
 const MAX_SDP_LENGTH = 32 * 1024; // 32 KB SDP guard
 const MAX_ICE_CANDIDATE_BYTES = 4096; // 4 KB ICE candidate guard
@@ -748,6 +748,94 @@ export function attachGroupSocketServer(
       }
     });
 
+    // Phase 12: Multi-Camera ChArUco Bundle Adjustment Signaling (zero video streaming)
+    socket.on('calibration:start-charuco-ba', async (rawPayload: unknown) => {
+      if (typeof rawPayload !== 'object' || rawPayload === null) return;
+      const rec = rawPayload as Record<string, unknown>;
+      const squareSizeMeters =
+        typeof rec.squareSizeMeters === 'number' &&
+        Number.isFinite(rec.squareSizeMeters) &&
+        rec.squareSizeMeters >= 0.01 &&
+        rec.squareSizeMeters <= 0.25
+          ? rec.squareSizeMeters
+          : 0.035;
+      const markerSizeMeters =
+        typeof rec.markerSizeMeters === 'number' &&
+        Number.isFinite(rec.markerSizeMeters) &&
+        rec.markerSizeMeters >= 0.005 &&
+        rec.markerSizeMeters <= 0.2
+          ? rec.markerSizeMeters
+          : 0.026;
+      const durationMs =
+        typeof rec.durationMs === 'number' &&
+        Number.isFinite(rec.durationMs) &&
+        rec.durationMs >= 1000 &&
+        rec.durationMs <= 12_000
+          ? Math.round(rec.durationMs)
+          : 4000;
+
+      const groupState = await groupStore.getGroupForMember(
+        groupCode,
+        auth.accountId
+      );
+      if (!groupState || groupState.displayAccountId !== auth.accountId) {
+        return;
+      }
+
+      socket.to(room).emit('calibration:start-charuco-ba', {
+        squareSizeMeters,
+        markerSizeMeters,
+        durationMs,
+      });
+    });
+
+    socket.on('calibration:charuco-obs', async (rawPayload: unknown) => {
+      if (typeof rawPayload !== 'object' || rawPayload === null) return;
+      try {
+        if (Buffer.byteLength(JSON.stringify(rawPayload), 'utf8') > 8192) {
+          return;
+        }
+      } catch {
+        return;
+      }
+
+      const rec = rawPayload as Record<string, unknown>;
+      if (!Array.isArray(rec.corners) || rec.corners.length < 4 || rec.corners.length > 24) {
+        return;
+      }
+
+      const groupState = await groupStore.getGroupForMember(
+        groupCode,
+        auth.accountId
+      );
+      if (!groupState || !groupState.displayAccountId) return;
+      if (groupState.displayAccountId === auth.accountId) return;
+
+      const rawCam =
+        typeof rec.cameraId === 'string' && rec.cameraId.trim().length > 0
+          ? rec.cameraId.trim().slice(0, 48)
+          : 'default';
+      const prefix = `${auth.accountId}:`;
+      const scopedCameraId = rawCam.startsWith(prefix)
+        ? rawCam
+        : `${prefix}${rawCam}`;
+
+      const displaySocket = activeSockets.get(
+        memberKey(groupCode, groupState.displayAccountId)
+      );
+      if (displaySocket && displaySocket.connected) {
+        displaySocket.emit('calibration:charuco-obs', {
+          cameraId: scopedCameraId,
+          senderAccountId: auth.accountId,
+          senderUsername: auth.username,
+          timestamp:
+            typeof rec.timestamp === 'number' ? rec.timestamp : Date.now(),
+          lensProfile: rec.lensProfile ?? null,
+          corners: rec.corners,
+        });
+      }
+    });
+
     // Phase 6: Zero-decode binary frame relay (<= 4096 bytes, untouched payload)
     socket.on('tracking:frame-bin', async (rawEnvelope: unknown) => {
       if (typeof rawEnvelope !== 'object' || rawEnvelope === null) return;
@@ -821,6 +909,73 @@ export function attachGroupSocketServer(
       if (displaySocket && displaySocket.connected) {
         displaySocket.volatile.emit('tracking:frame', sanitized.packet);
       }
+    });
+
+    // Phase 13: NTP-lite clock offset relay for RELAY-mode Detectors
+    socket.on('sync:clock-ping', async (rawPayload: unknown) => {
+      if (typeof rawPayload !== 'object' || rawPayload === null) return;
+      const rec = rawPayload as Record<string, unknown>;
+      const targetSocketId =
+        typeof rec.targetSocketId === 'string' ? rec.targetSocketId : '';
+      const t1Disp =
+        typeof rec.t1Disp === 'number' && Number.isFinite(rec.t1Disp)
+          ? rec.t1Disp
+          : null;
+      if (!targetSocketId || t1Disp === null) return;
+
+      const groupState = await groupStore.getGroupForMember(
+        groupCode,
+        auth.accountId
+      );
+      if (!groupState || groupState.displayAccountId !== auth.accountId) return;
+
+      const targetSock = io.sockets.sockets.get(targetSocketId);
+      if (!targetSock || !targetSock.connected || !targetSock.rooms.has(room)) {
+        return;
+      }
+
+      targetSock.volatile.emit('sync:clock-ping', {
+        displaySocketId: socket.id,
+        t1Disp,
+      });
+    });
+
+    socket.on('sync:clock-pong', async (rawPayload: unknown) => {
+      if (typeof rawPayload !== 'object' || rawPayload === null) return;
+      const rec = rawPayload as Record<string, unknown>;
+      const t1Disp =
+        typeof rec.t1Disp === 'number' && Number.isFinite(rec.t1Disp)
+          ? rec.t1Disp
+          : null;
+      const t2Det =
+        typeof rec.t2Det === 'number' && Number.isFinite(rec.t2Det)
+          ? rec.t2Det
+          : null;
+      if (t1Disp === null || t2Det === null) return;
+
+      const groupState = await groupStore.getGroupForMember(
+        groupCode,
+        auth.accountId
+      );
+      if (!groupState || !groupState.displayAccountId) return;
+      if (groupState.displayAccountId === auth.accountId) return;
+
+      const displaySocket = activeSockets.get(
+        memberKey(groupCode, groupState.displayAccountId)
+      );
+      if (!displaySocket || !displaySocket.connected) return;
+
+      const rawCam =
+        typeof rec.cameraId === 'string' && rec.cameraId.trim().length > 0
+          ? rec.cameraId.trim().slice(0, 48)
+          : 'default';
+
+      displaySocket.volatile.emit('sync:clock-pong', {
+        t1Disp,
+        t2Det,
+        cameraId: `${auth.accountId}:${rawCam}`,
+        fromSocketId: socket.id,
+      });
     });
 
     // =========================================================================

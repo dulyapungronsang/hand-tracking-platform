@@ -1,3 +1,5 @@
+import { FACE_CONTOUR_PAIRS } from '../scene/faceModel';
+import { getObjectClassName } from './objectTracker';
 import type { HandFramePacket } from '../types/tracking';
 import type { OrderedQuadCorners } from './arucoDetector';
 
@@ -158,7 +160,8 @@ export function drawHandOverlay(
   video: HTMLVideoElement,
   packet: HandFramePacket | null,
   isMirrored: boolean,
-  markerCorners?: OrderedQuadCorners | null
+  markerCorners?: OrderedQuadCorners | null,
+  showRoiBoxes = false
 ): void {
   const cssWidth = video.clientWidth;
   const cssHeight = video.clientHeight;
@@ -170,7 +173,11 @@ export function drawHandOverlay(
   ctx.clearRect(0, 0, cssWidth, cssHeight);
 
   const hasHandsOrPose = Boolean(
-    packet && (packet.hands.length > 0 || Boolean(packet.pose))
+    packet &&
+      (packet.hands.length > 0 ||
+        Boolean(packet.pose) ||
+        Boolean(packet.face?.landmarks) ||
+        (showRoiBoxes && packet.roiBoxes && packet.roiBoxes.length > 0))
   );
   if (!hasHandsOrPose && !markerCorners) return;
 
@@ -219,6 +226,92 @@ export function drawHandOverlay(
   }
 
   if (!packet) return;
+
+  // Optional Dynamic ROI Debug Boxes (FACE / LEFT_HAND / RIGHT_HAND)
+  if (showRoiBoxes && packet.roiBoxes && packet.roiBoxes.length > 0) {
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'top';
+
+    for (const box of packet.roiBoxes) {
+      const boxColor =
+        box.label === 'FACE'
+          ? '#f472b6'
+          : box.label === 'LEFT_HAND'
+            ? '#22d3ee'
+            : '#34d399';
+      const xNorm = isMirrored ? 1 - (box.x + box.w) : box.x;
+      const sx = rect.offsetX + xNorm * rect.drawWidth;
+      const sy = rect.offsetY + box.y * rect.drawHeight;
+      const sw = box.w * rect.drawWidth;
+      const sh = box.h * rect.drawHeight;
+
+      ctx.strokeStyle = boxColor;
+      ctx.strokeRect(sx, sy, sw, sh);
+      ctx.fillStyle = boxColor;
+      ctx.fillText(`ROI:${box.label}`, sx + 4, Math.max(rect.offsetY + 2, sy + 3));
+    }
+    ctx.restore();
+  }
+
+  // Phase 15: Optional YOLO11 2D Object Detection bounding boxes
+  if (packet.objects && packet.objects.length > 0) {
+    ctx.save();
+    ctx.lineWidth = 2;
+    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'top';
+    for (const obj of packet.objects) {
+      const xMinRaw = obj.cx - obj.w * 0.5;
+      const xNorm = isMirrored ? 1 - (xMinRaw + obj.w) : xMinRaw;
+      const sx = rect.offsetX + xNorm * rect.drawWidth;
+      const sy = rect.offsetY + (obj.cy - obj.h * 0.5) * rect.drawHeight;
+      const sw = obj.w * rect.drawWidth;
+      const sh = obj.h * rect.drawHeight;
+
+      ctx.strokeStyle = '#22d3ee';
+      ctx.strokeRect(sx, sy, sw, sh);
+      const label = `${getObjectClassName(obj.classId)} ${Math.round(obj.score * 100)}%`;
+      const tw = ctx.measureText(label).width + 8;
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+      ctx.fillRect(sx, Math.max(rect.offsetY, sy - 16), tw, 16);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText(label, sx + 4, Math.max(rect.offsetY + 2, sy - 14));
+    }
+    ctx.restore();
+  }
+
+  // Optional 478-point Face Contours (oval, brows, eyes, irises, nose, lips)
+  if (packet.face?.landmarks && packet.face.landmarks.length >= 478) {
+    const faceLms = packet.face.landmarks;
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.beginPath();
+    for (let i = 0; i < FACE_CONTOUR_PAIRS.length; i++) {
+      const [iA, iB] = FACE_CONTOUR_PAIRS[i];
+      const pA = faceLms[iA];
+      const pB = faceLms[iB];
+      const ax = rect.offsetX + (isMirrored ? 1 - pA.x : pA.x) * rect.drawWidth;
+      const ay = rect.offsetY + pA.y * rect.drawHeight;
+      const bx = rect.offsetX + (isMirrored ? 1 - pB.x : pB.x) * rect.drawWidth;
+      const by = rect.offsetY + pB.y * rect.drawHeight;
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+    }
+    ctx.stroke();
+
+    // Crisp iris center dots (#468 left, #473 right)
+    ctx.fillStyle = '#22d3ee';
+    for (const irisIdx of [468, 473] as const) {
+      const iris = faceLms[irisIdx];
+      const ix = rect.offsetX + (isMirrored ? 1 - iris.x : iris.x) * rect.drawWidth;
+      const iy = rect.offsetY + iris.y * rect.drawHeight;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 
   // Draw optional 33-landmark 2D body skeleton underneath hand landmarks
   if (packet.pose && packet.pose.landmarks.length >= 33) {

@@ -183,7 +183,7 @@ export default function GroupLobby({
         <div className="mx-auto max-w-5xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 font-mono text-xs font-semibold tracking-wider text-zinc-200">
             <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
-            <span>HAND_TRACKING // MULTI-DEVICE_PLATFORM</span>
+            <span>DulyaIndustry // MULTI-DEVICE_PLATFORM</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">

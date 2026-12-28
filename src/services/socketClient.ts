@@ -64,6 +64,56 @@ export interface MarkerCalibrationHandlers {
   onMarkerPose?: (pose: MarkerCalibrationPosePayload) => void;
 }
 
+export interface CharucoBaStartRequest {
+  squareSizeMeters: number;
+  markerSizeMeters: number;
+  durationMs: number;
+}
+
+export interface CharucoObsPayload {
+  cameraId: string;
+  senderAccountId?: string;
+  senderUsername?: string;
+  timestamp: number;
+  lensProfile: {
+    width: number;
+    height: number;
+    fx: number;
+    fy: number;
+    cx: number;
+    cy: number;
+    k1: number;
+    k2: number;
+    p1: number;
+    p2: number;
+    rmsErrorPx: number;
+    calibratedAt: number;
+  } | null;
+  corners: Array<{ id: number; u: number; v: number }>;
+}
+
+export interface CharucoCalibrationHandlers {
+  onStartCharucoBa?: (req: CharucoBaStartRequest) => void;
+  onCharucoObs?: (obs: CharucoObsPayload) => void;
+}
+
+export interface ClockSyncPingPayload {
+  displaySocketId: string;
+  t1Disp: number;
+}
+
+export interface ClockSyncPongPayload {
+  t1Disp: number;
+  t2Det: number;
+  cameraId: string;
+  fromSocketId?: string;
+}
+
+export interface ClockSyncHandlers {
+  onClockPing?: (payload: ClockSyncPingPayload) => void;
+  onClockPong?: (payload: ClockSyncPongPayload) => void;
+}
+
 export interface TrackingEventHandlers {
   onFrame?: (packet: RelayedHandFramePacket) => void;
   onBinaryFrame?: (envelope: BinaryFrameEnvelope) => void;
@@ -102,6 +152,18 @@ export interface GroupSocketConnection {
   subscribeMarkerCalibration: (
     handlers: MarkerCalibrationHandlers
   ) => () => void;
+  requestCharucoBaScan: (req: CharucoBaStartRequest) => void;
+  sendCharucoObservation: (obs: CharucoObsPayload) => void;
+  subscribeCharucoCalibration: (
+    handlers: CharucoCalibrationHandlers
+  ) => () => void;
+  sendClockSyncPing: (targetSocketId: string, t1Disp: number) => void;
+  sendClockSyncPong: (
+    t1Disp: number,
+    t2Det: number,
+    cameraId: string
+  ) => void;
+  subscribeClockSync: (handlers: ClockSyncHandlers) => () => void;
   pingLatency: () => Promise<number | null>;
   subscribeTrackingEvents: (handlers: TrackingEventHandlers) => () => void;
   isConnected: () => boolean;
@@ -150,6 +212,8 @@ export function connectGroupSocket(
   const trackingListeners = new Set<TrackingEventHandlers>();
   const webrtcListeners = new Set<WebRtcSignalingHandlers>();
   const calibrationListeners = new Set<MarkerCalibrationHandlers>();
+  const charucoListeners = new Set<CharucoCalibrationHandlers>();
+  const clockSyncListeners = new Set<ClockSyncHandlers>();
 
   socket.on('tracking:frame', (packet: RelayedHandFramePacket) => {
     trackingListeners.forEach((h) => h.onFrame?.(packet));
@@ -182,6 +246,14 @@ export function connectGroupSocket(
     webrtcListeners.forEach((h) => h.onIce?.(envelope));
   });
 
+  socket.on('sync:clock-ping', (payload: ClockSyncPingPayload) => {
+    clockSyncListeners.forEach((h) => h.onClockPing?.(payload));
+  });
+
+  socket.on('sync:clock-pong', (payload: ClockSyncPongPayload) => {
+    clockSyncListeners.forEach((h) => h.onClockPong?.(payload));
+  });
+
   socket.on(
     'webrtc:display-ready',
     (payload: { displaySocketId: string }) => {
@@ -202,6 +274,14 @@ export function connectGroupSocket(
       calibrationListeners.forEach((h) => h.onMarkerPose?.(pose));
     }
   );
+
+  socket.on('calibration:start-charuco-ba', (req: CharucoBaStartRequest) => {
+    charucoListeners.forEach((h) => h.onStartCharucoBa?.(req));
+  });
+
+  socket.on('calibration:charuco-obs', (obs: CharucoObsPayload) => {
+    charucoListeners.forEach((h) => h.onCharucoObs?.(obs));
+  });
 
   return {
     rawSocket: socket,
@@ -312,6 +392,42 @@ export function connectGroupSocket(
       };
     },
 
+    requestCharucoBaScan(req: CharucoBaStartRequest): void {
+      if (!socket.connected) return;
+      socket.emit('calibration:start-charuco-ba', req);
+    },
+
+    sendCharucoObservation(obs: CharucoObsPayload): void {
+      if (!socket.connected) return;
+      socket.emit('calibration:charuco-obs', obs);
+    },
+
+    subscribeCharucoCalibration(
+      handlers: CharucoCalibrationHandlers
+    ): () => void {
+      charucoListeners.add(handlers);
+      return () => {
+        charucoListeners.delete(handlers);
+      };
+    },
+
+    sendClockSyncPing(targetSocketId: string, t1Disp: number): void {
+      if (!socket.connected) return;
+      socket.volatile.emit('sync:clock-ping', { targetSocketId, t1Disp });
+    },
+
+    sendClockSyncPong(t1Disp: number, t2Det: number, cameraId: string): void {
+      if (!socket.connected) return;
+      socket.volatile.emit('sync:clock-pong', { t1Disp, t2Det, cameraId });
+    },
+
+    subscribeClockSync(handlers: ClockSyncHandlers): () => void {
+      clockSyncListeners.add(handlers);
+      return () => {
+        clockSyncListeners.delete(handlers);
+      };
+    },
+
     pingLatency(): Promise<number | null> {
       return new Promise((resolve) => {
         if (!socket.connected) {
@@ -353,6 +469,8 @@ export function connectGroupSocket(
       trackingListeners.clear();
       webrtcListeners.clear();
       calibrationListeners.clear();
+      charucoListeners.clear();
+      clockSyncListeners.clear();
       socket.removeAllListeners();
       socket.disconnect();
     },

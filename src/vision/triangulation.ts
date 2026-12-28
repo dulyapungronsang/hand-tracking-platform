@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import type { CameraIntrinsics } from './arucoDetector';
+import {
+  undistortPixel,
+  type DistortionCoeffs,
+} from './lensCalibration';
 
 export interface RayObservation2D {
   cameraId: string;
@@ -11,6 +15,8 @@ export interface RayObservation2D {
   /** Camera-to-World Matrix4 (`T_camToWorld`) */
   extrinsic: THREE.Matrix4;
   intrinsics: CameraIntrinsics;
+  distortion?: DistortionCoeffs;
+  undistortEnabled?: boolean;
 }
 
 export interface TriangulatedPointResult {
@@ -26,6 +32,8 @@ export interface CameraHandObservation2D {
   weight: number;
   extrinsic: THREE.Matrix4;
   intrinsics: CameraIntrinsics;
+  distortion?: DistortionCoeffs;
+  undistortEnabled?: boolean;
 }
 
 export interface TriangulatedHandResult {
@@ -55,11 +63,25 @@ function unprojectWorldRay(obs: RayObservation2D): PreparedWorldRay | null {
   const uPx = obs.uNorm * width;
   const vPx = obs.vNorm * height;
 
-  const dirCam = new THREE.Vector3(
-    (uPx - cx) / fx,
-    (vPx - cy) / fy,
-    1.0
-  ).normalize();
+  let xCam = (uPx - cx) / fx;
+  let yCam = (vPx - cy) / fy;
+
+  if (obs.undistortEnabled !== false && obs.distortion) {
+    const und = undistortPixel(uPx, vPx, {
+      fx,
+      fy,
+      cx,
+      cy,
+      k1: obs.distortion.k1,
+      k2: obs.distortion.k2,
+      p1: obs.distortion.p1,
+      p2: obs.distortion.p2,
+    });
+    xCam = und.xNorm;
+    yCam = und.yNorm;
+  }
+
+  const dirCam = new THREE.Vector3(xCam, yCam, 1.0).normalize();
 
   const origin = new THREE.Vector3().setFromMatrixPosition(obs.extrinsic);
   const dir = dirCam.transformDirection(obs.extrinsic).normalize();
@@ -272,6 +294,8 @@ export function triangulateHand21(
     weight: v.weight,
     extrinsic: v.extrinsic,
     intrinsics: v.intrinsics,
+    distortion: v.distortion,
+    undistortEnabled: v.undistortEnabled,
   }));
 
   let totalErr = 0;

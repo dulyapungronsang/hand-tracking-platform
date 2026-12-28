@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CharucoBaStartRequest,
+  CharucoObsPayload,
   GroupSocketConnection,
   MarkerCalibrationPosePayload,
   MarkerCalibrationRequest,
@@ -26,6 +28,7 @@ import {
   encodeFrameBinary,
 } from '../utils/binaryCodec';
 import { createHandFrameStream } from '../vision/handTracker';
+import { TemporalSyncBuffer } from '../vision/temporalSync';
 
 export const LOCAL_DISPLAY_CAMERA_ID = 'local-display';
 const STALE_TIMEOUT_MS = 1500;
@@ -47,11 +50,15 @@ export interface UseTrackingStreamOptions {
   hasDisplayInGroup: boolean;
   onRemoteMarkerPose?: (pose: MarkerCalibrationPosePayload) => void;
   onStartMarkerScanRequest?: (req: MarkerCalibrationRequest) => void;
+  onStartCharucoBaRequest?: (req: CharucoBaStartRequest) => void;
+  onRemoteCharucoObs?: (obs: CharucoObsPayload) => void;
 }
 
 export interface UseTrackingStreamResult {
   /** Ref-backed Map<string, CameraStreamEntry> for direct zero-rerender fusion & calibration */
   streamEntriesRef: React.MutableRefObject<Map<string, CameraStreamEntry>>;
+  /** Phase 13: Ref-backed NTP-lite clock offset estimator + ring-buffer synchronizer */
+  temporalSyncRef: React.MutableRefObject<TemporalSyncBuffer>;
   /** Decoupled HandFrameStream routed into Scene3D on the Display client (AUTO/MANUAL modes) */
   displayFrameStream: HandFrameStream;
   /** Throttled (~5 Hz) list of connected camera streams for CameraStreamsPanel */
@@ -80,7 +87,8 @@ export interface UseTrackingStreamResult {
   ingestDetectorFrame: (
     packet: HandFramePacket,
     isMirrored: boolean,
-    dynamicRateCapHz?: number
+    dynamicRateCapHz?: number,
+    sendFullFaceMesh?: boolean
   ) => void;
   /** Called inside Display rAF loop when Display's optional Local Detector is active */
   ingestLocalDisplayFrame: (packet: HandFramePacket, isMirrored: boolean) => void;
@@ -90,6 +98,14 @@ export interface UseTrackingStreamResult {
   triggerGroupMarkerScan: (markerSizeMeters: number, durationMs?: number) => void;
   /** Detector -> unicast solved compact CameraCalibrationPose (~150B JSON) to active Display */
   sendDetectorMarkerPose: (pose: MarkerCalibrationPosePayload) => void;
+  /** Display -> broadcast 4s multi-camera ChArUco Bundle Adjustment scan trigger */
+  triggerGroupCharucoBaScan: (
+    squareSizeMeters: number,
+    markerSizeMeters: number,
+    durationMs?: number
+  ) => void;
+  /** Detector -> send sparse 2D ChArUco corners + LensProfile to active Display */
+  sendDetectorCharucoObs: (obs: CharucoObsPayload) => void;
 }
 
 function computeAvgConfidence(packet: HandFramePacket): number {
@@ -108,6 +124,8 @@ export function useTrackingStream({
   hasDisplayInGroup,
   onRemoteMarkerPose,
   onStartMarkerScanRequest,
+  onStartCharucoBaRequest,
+  onRemoteCharucoObs,
 }: UseTrackingStreamOptions): UseTrackingStreamResult {
   const displayStreamRef = useRef<HandFrameStream | null>(null);
   if (!displayStreamRef.current) {
@@ -118,6 +136,9 @@ export function useTrackingStream({
   // Ref-based stream registry (zero per-frame React state updates)
   const streamsMapRef = useRef<Map<string, InternalStreamRecord>>(new Map());
   const streamEntriesRef = useRef<Map<string, CameraStreamEntry>>(new Map());
+  const temporalSyncRef = useRef<TemporalSyncBuffer>(new TemporalSyncBuffer());
+  const relaySocketIdByCameraRef = useRef<Map<string, string>>(new Map());
+  const lastDetectorCameraIdRef = useRef<string>('default');
   const activeCameraIdRef = useRef<string | null>(null);
   const hysteresisRef = useRef<{
     candidateId: string | null;
@@ -183,6 +204,8 @@ export function useTrackingStream({
   const p2pRetriesExhaustedRef = useRef(false);
   const onRemoteMarkerPoseRef = useRef(onRemoteMarkerPose);
   const onStartMarkerScanRef = useRef(onStartMarkerScanRequest);
+  const onStartCharucoBaRef = useRef(onStartCharucoBaRequest);
+  const onRemoteCharucoObsRef = useRef(onRemoteCharucoObs);
 
   roleRef.current = role;
   socketConnRef.current = socketConn;
@@ -190,6 +213,8 @@ export function useTrackingStream({
   hasDisplayRef.current = hasDisplayInGroup;
   onRemoteMarkerPoseRef.current = onRemoteMarkerPose;
   onStartMarkerScanRef.current = onStartMarkerScanRequest;
+  onStartCharucoBaRef.current = onStartCharucoBaRequest;
+  onRemoteCharucoObsRef.current = onRemoteCharucoObs;
 
   const triggerGroupMarkerScan = useCallback(
     (markerSizeMeters: number, durationMs = 2000) => {
@@ -208,9 +233,24 @@ export function useTrackingStream({
     []
   );
 
+  const triggerGroupCharucoBaScan = useCallback(
+    (squareSizeMeters: number, markerSizeMeters: number, durationMs = 4000) => {
+      socketConnRef.current?.requestCharucoBaScan({
+        squareSizeMeters,
+        markerSizeMeters,
+        durationMs,
+      });
+    },
+    []
+  );
+
+  const sendDetectorCharucoObs = useCallback((obs: CharucoObsPayload) => {
+    socketConnRef.current?.sendCharucoObservation(obs);
+  }, []);
+
   useEffect(() => {
     if (!socketConn) return;
-    return socketConn.subscribeMarkerCalibration({
+    const unsubMarker = socketConn.subscribeMarkerCalibration({
       onStartMarkerScan: (req) => {
         if (roleRef.current === 'DETECTOR') {
           onStartMarkerScanRef.current?.(req);
@@ -222,11 +262,28 @@ export function useTrackingStream({
         }
       },
     });
+    const unsubCharuco = socketConn.subscribeCharucoCalibration({
+      onStartCharucoBa: (req) => {
+        if (roleRef.current === 'DETECTOR') {
+          onStartCharucoBaRef.current?.(req);
+        }
+      },
+      onCharucoObs: (obs) => {
+        if (roleRef.current === 'DISPLAY') {
+          onRemoteCharucoObsRef.current?.(obs);
+        }
+      },
+    });
+    return () => {
+      unsubMarker();
+      unsubCharuco();
+    };
   }, [socketConn]);
 
   // Detector & Display payload bandwidth accumulators (pure refs)
   const lastTxAtMsRef = useRef(-Infinity);
   const hadHandsLastTxRef = useRef(false);
+  const faceMeshTxParityRef = useRef(0);
   const txWindowFramesRef = useRef(0);
   const txWindowBytesRef = useRef(0);
   const txLastFrameBytesRef = useRef(0);
@@ -337,6 +394,10 @@ export function useTrackingStream({
       const handCount = packet.hands.length;
       const avgConfidence = computeAvgConfidence(packet);
 
+      const wallNowMs = Date.now();
+      const offsetMs = temporalSyncRef.current.clockEstimator.getOffsetMs(camId);
+      temporalSyncRef.current.pushFrame(camId, packet, wallNowMs);
+
       let rec = map.get(camId);
       if (!rec) {
         rec = {
@@ -348,6 +409,7 @@ export function useTrackingStream({
             status: 'ONLINE',
             fps: 0,
             latencyMs: meta.latencyMs,
+            clockOffsetMs: Math.round(offsetMs),
             handCount,
             avgConfidence,
             lastReceivedAt: nowMs,
@@ -375,6 +437,7 @@ export function useTrackingStream({
         rec.entry.transport = meta.transport;
         rec.entry.status = 'ONLINE';
         rec.entry.latencyMs = meta.latencyMs;
+        rec.entry.clockOffsetMs = Math.round(offsetMs);
         rec.entry.handCount = handCount;
         rec.entry.avgConfidence = avgConfidence;
         rec.entry.lastReceivedAt = nowMs;
@@ -420,6 +483,7 @@ export function useTrackingStream({
     if (!map.has(LOCAL_DISPLAY_CAMERA_ID)) return;
     map.delete(LOCAL_DISPLAY_CAMERA_ID);
     streamEntriesRef.current.delete(LOCAL_DISPLAY_CAMERA_ID);
+    temporalSyncRef.current.removeCamera(LOCAL_DISPLAY_CAMERA_ID);
 
     if (activeCameraIdRef.current === LOCAL_DISPLAY_CAMERA_ID) {
       displayFrameStream.clear();
@@ -438,7 +502,8 @@ export function useTrackingStream({
     (
       packet: HandFramePacket,
       isMirrored: boolean,
-      dynamicRateCapHz?: number
+      dynamicRateCapHz?: number,
+      sendFullFaceMesh = true
     ) => {
       if (roleRef.current !== 'DETECTOR') return;
       const conn = socketConnRef.current;
@@ -447,12 +512,13 @@ export function useTrackingStream({
       }
 
       const nowMs = performance.now();
+      lastDetectorCameraIdRef.current = packet.cameraId || 'default';
       const rateCap = dynamicRateCapHz ?? streamRateHzRef.current;
       txEffectiveCapRef.current = rateCap;
       // Slight -1.5ms tolerance prevents rAF frame-interval aliasing (e.g. 33.1ms vs 33.3ms)
       const minIntervalMs = 1000 / rateCap - 1.5;
       const hasActiveData =
-        packet.hands.length > 0 || Boolean(packet.pose);
+        packet.hands.length > 0 || Boolean(packet.pose) || Boolean(packet.face);
 
       let shouldTransmit = false;
 
@@ -489,12 +555,17 @@ export function useTrackingStream({
         cameraId: packet.cameraId,
         hands: packet.hands,
         pose: packet.pose,
+        face: packet.face,
         clientLatencyMs: Number(activeOneWayLatency.toFixed(1)),
         isMirrored,
       };
 
       if (transportCodecRef.current === 'BINARY') {
-        const bin = encodeFrameBinary(outbound);
+        // Transmit full 478-point Int16 mesh on every 2nd packet when toggled ON
+        faceMeshTxParityRef.current = (faceMeshTxParityRef.current + 1) % 2;
+        const includeFaceMesh =
+          sendFullFaceMesh && faceMeshTxParityRef.current === 0;
+        const bin = encodeFrameBinary(outbound, { includeFaceMesh });
 
         // Phase 7: Prefer direct WebRTC DataChannel when open & !forceRelay;
         // otherwise fall back immediately to Socket.IO tracking:frame-bin with zero gap.
@@ -673,8 +744,48 @@ export function useTrackingStream({
           // Drop malformed binary packet
         }
       },
+      onClockSample: (cameraId, t1Disp, t2Det, t3Disp) => {
+        const off = temporalSyncRef.current.clockEstimator.recordSample(
+          cameraId,
+          t1Disp,
+          t2Det,
+          t3Disp
+        );
+        if (off !== null) {
+          const rec = streamsMapRef.current.get(cameraId);
+          if (rec) rec.entry.clockOffsetMs = Math.round(off);
+        }
+      },
     });
     displayReceiverRef.current = p2pReceiver;
+
+    const unsubClock = socketConn.subscribeClockSync({
+      onClockPong: ({ t1Disp, t2Det, cameraId, fromSocketId }) => {
+        if (fromSocketId) {
+          relaySocketIdByCameraRef.current.set(cameraId, fromSocketId);
+        }
+        const off = temporalSyncRef.current.clockEstimator.recordSample(
+          cameraId,
+          t1Disp,
+          t2Det,
+          Date.now()
+        );
+        if (off !== null) {
+          const rec = streamsMapRef.current.get(cameraId);
+          if (rec) rec.entry.clockOffsetMs = Math.round(off);
+        }
+      },
+    });
+
+    const relayClockTimer = window.setInterval(() => {
+      const nowWall = Date.now();
+      relaySocketIdByCameraRef.current.forEach((sockId, camId) => {
+        const rec = streamsMapRef.current.get(camId);
+        if (rec && rec.entry.transport === 'RELAY' && rec.entry.status === 'ONLINE') {
+          socketConn.sendClockSyncPing(sockId, nowWall);
+        }
+      });
+    }, 2500);
 
     const unsubscribe = socketConn.subscribeTrackingEvents({
       onBinaryFrame: (envelope) => {
@@ -734,6 +845,8 @@ export function useTrackingStream({
         const map = streamsMapRef.current;
         map.delete(cameraId);
         streamEntriesRef.current.delete(cameraId);
+        temporalSyncRef.current.removeCamera(cameraId);
+        relaySocketIdByCameraRef.current.delete(cameraId);
 
         if (senderAccountId) {
           const prefix = `${senderAccountId}:`;
@@ -741,6 +854,8 @@ export function useTrackingStream({
             if (k.startsWith(prefix)) {
               map.delete(k);
               streamEntriesRef.current.delete(k);
+              temporalSyncRef.current.removeCamera(k);
+              relaySocketIdByCameraRef.current.delete(k);
             }
           });
         }
@@ -756,6 +871,8 @@ export function useTrackingStream({
     });
 
     return () => {
+      window.clearInterval(relayClockTimer);
+      unsubClock();
       unsubscribe();
       p2pReceiver.dispose();
       if (displayReceiverRef.current === p2pReceiver) {
@@ -913,8 +1030,23 @@ export function useTrackingStream({
     };
   }, [displayFrameStream, resolveActiveCamera]);
 
+  // Detector-side responder for Socket.IO RELAY clock-sync pings
+  useEffect(() => {
+    if (role !== 'DETECTOR' || !socketConn) return;
+    return socketConn.subscribeClockSync({
+      onClockPing: ({ t1Disp }) => {
+        socketConn.sendClockSyncPong(
+          t1Disp,
+          Date.now(),
+          lastDetectorCameraIdRef.current
+        );
+      },
+    });
+  }, [role, socketConn]);
+
   return {
     streamEntriesRef,
+    temporalSyncRef,
     displayFrameStream,
     streamsSnapshot,
     activeSourceCameraId,
@@ -934,5 +1066,7 @@ export function useTrackingStream({
     removeLocalDisplayStream,
     triggerGroupMarkerScan,
     sendDetectorMarkerPose,
+    triggerGroupCharucoBaScan,
+    sendDetectorCharucoObs,
   };
 }

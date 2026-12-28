@@ -174,13 +174,20 @@ export default function CameraStreamsPanel({
 
                   <div className="rounded bg-zinc-900/90 px-1.5 py-1">
                     <div className="text-zinc-500">
-                      LATENCY ({stream.transport})
+                      RTT ({stream.transport})
                     </div>
                     <div className="text-zinc-200">
                       {stream.isLocal
                         ? '0 ms'
                         : `${stream.latencyMs.toFixed(1)} ms`}
                     </div>
+                    {!stream.isLocal &&
+                      typeof stream.clockOffsetMs === 'number' && (
+                        <div className="text-[9px] text-cyan-400">
+                          Δt: {stream.clockOffsetMs >= 0 ? '+' : ''}
+                          {stream.clockOffsetMs}ms
+                        </div>
+                      )}
                   </div>
 
                   <div className="rounded bg-zinc-900/90 px-1.5 py-1">

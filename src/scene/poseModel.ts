@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { POSE_CONNECTIONS } from '../vision/drawOverlay';
 import type { FusedPose3D } from '../vision/multiCameraFusion';
+import type { SolvedBodyPose } from '../vision/wholeBodyIK';
 
 const POSE_HIDE_TIMEOUT_MS = 320;
 const MIN_JOINT_VISIBILITY = 0.35;
@@ -16,6 +17,9 @@ export class PoseModelManager {
   private readonly joints: THREE.Mesh[] = [];
   private readonly bones: THREE.Mesh[] = [];
   private readonly headRing: THREE.Mesh;
+  private readonly leftFootRing: THREE.Mesh;
+  private readonly rightFootRing: THREE.Mesh;
+  private readonly floorRefRing: THREE.Mesh;
 
   private readonly unitSphereGeo: THREE.SphereGeometry;
   private readonly unitCylinderGeo: THREE.CylinderGeometry;
@@ -88,42 +92,77 @@ export class PoseModelManager {
     this.headRing = new THREE.Mesh(this.headRingGeo, this.boneMat);
     this.headRing.visible = false;
     this.rootGroup.add(this.headRing);
+
+    const footRingGeo = new THREE.RingGeometry(0.055, 0.085, 24);
+    footRingGeo.rotateX(-Math.PI / 2);
+    const plantedMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.leftFootRing = new THREE.Mesh(footRingGeo, plantedMat);
+    this.rightFootRing = new THREE.Mesh(footRingGeo, plantedMat);
+    this.leftFootRing.visible = false;
+    this.rightFootRing.visible = false;
+
+    const floorRefGeo = new THREE.RingGeometry(0.32, 0.34, 48);
+    floorRefGeo.rotateX(-Math.PI / 2);
+    const floorRefMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.floorRefRing = new THREE.Mesh(floorRefGeo, floorRefMat);
+    this.floorRefRing.visible = false;
+
+    this.rootGroup.add(this.leftFootRing, this.rightFootRing, this.floorRefRing);
+    this.disposables.push(footRingGeo, plantedMat, floorRefGeo, floorRefMat);
   }
 
-  ingestPose(pose: FusedPose3D | undefined, timestampMs: number): void {
+  ingestPose(
+    pose: FusedPose3D | undefined,
+    timestampMs: number,
+    solvedBody?: SolvedBodyPose
+  ): void {
     if (!pose || pose.landmarks3D.length < 33) return;
     this.lastSeenMs = timestampMs;
 
     const pts = pose.landmarks3D;
+    const ikPts =
+      solvedBody && solvedBody.landmarks3D.length >= 33
+        ? solvedBody.landmarks3D
+        : null;
 
     for (let i = 0; i < 33; i++) {
-      const pt = pts[i];
+      const vis = pts[i]?.visibility ?? 0;
       const mesh = this.joints[i];
-      if (!pt || pt.visibility < MIN_JOINT_VISIBILITY) {
+      if (vis < MIN_JOINT_VISIBILITY) {
         mesh.visible = false;
         continue;
       }
+      const p = ikPts ? ikPts[i] : pts[i];
       mesh.visible = true;
-      mesh.position.set(pt.x, pt.y, pt.z);
+      mesh.position.set(p.x, p.y, p.z);
     }
 
     const boneRadius = 0.0062;
     for (let b = 0; b < POSE_CONNECTIONS.length; b++) {
       const [aIdx, bIdx] = POSE_CONNECTIONS[b];
-      const pa = pts[aIdx];
-      const pb = pts[bIdx];
+      const visA = pts[aIdx]?.visibility ?? 0;
+      const visB = pts[bIdx]?.visibility ?? 0;
       const boneMesh = this.bones[b];
 
-      if (
-        !pa ||
-        !pb ||
-        pa.visibility < MIN_JOINT_VISIBILITY ||
-        pb.visibility < MIN_JOINT_VISIBILITY
-      ) {
+      if (visA < MIN_JOINT_VISIBILITY || visB < MIN_JOINT_VISIBILITY) {
         boneMesh.visible = false;
         continue;
       }
 
+      const pa = ikPts ? ikPts[aIdx] : pts[aIdx];
+      const pb = ikPts ? ikPts[bIdx] : pts[bIdx];
       this.tmpA.set(pa.x, pa.y, pa.z);
       this.tmpB.set(pb.x, pb.y, pb.z);
       this.tmpDir.subVectors(this.tmpB, this.tmpA);
@@ -159,6 +198,37 @@ export class PoseModelManager {
       );
     } else {
       this.headRing.visible = false;
+    }
+
+    // Subtle floor contact indicators (Phase 14)
+    if (solvedBody) {
+      const fy = solvedBody.floorY;
+      if (solvedBody.leftFootPlanted && ikPts) {
+        this.leftFootRing.visible = true;
+        this.leftFootRing.position.set(ikPts[27].x, fy + 0.004, ikPts[27].z);
+      } else {
+        this.leftFootRing.visible = false;
+      }
+      if (solvedBody.rightFootPlanted && ikPts) {
+        this.rightFootRing.visible = true;
+        this.rightFootRing.position.set(ikPts[28].x, fy + 0.004, ikPts[28].z);
+      } else {
+        this.rightFootRing.visible = false;
+      }
+      if (Math.abs(fy) > 0.01 && ikPts) {
+        this.floorRefRing.visible = true;
+        this.floorRefRing.position.set(
+          (ikPts[23].x + ikPts[24].x) * 0.5,
+          fy + 0.002,
+          (ikPts[23].z + ikPts[24].z) * 0.5
+        );
+      } else {
+        this.floorRefRing.visible = false;
+      }
+    } else {
+      this.leftFootRing.visible = false;
+      this.rightFootRing.visible = false;
+      this.floorRefRing.visible = false;
     }
   }
 
