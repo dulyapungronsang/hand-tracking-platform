@@ -806,6 +806,49 @@ function TrackingWorkspace({
     onSelectSource({ mode: 'AUTO' });
   };
 
+  // Desktop studio keyboard shortcuts (ignored while typing inside inputs/selects)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      switch (e.key.toLowerCase()) {
+        case 'c':
+          if (isRunning || isStarting) {
+            stopCamera();
+            onRemoveLocalDisplayStream();
+          } else {
+            toggleCamera();
+          }
+          break;
+        case 'r':
+          setResetSignal((n) => n + 1);
+          break;
+        case 'm':
+          toggleMirror();
+          break;
+        case 'f':
+          setSmoothingEnabled((p) => !p);
+          break;
+        case 'p':
+          setShowBodyPose((p) => !p);
+          break;
+        case 'h':
+          setPipOpen((p) => !p);
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isRunning,
+    isStarting,
+    onRemoveLocalDisplayStream,
+    stopCamera,
+    toggleCamera,
+    toggleMirror,
+  ]);
+
   const statusMeta = formatModelStatus(hud.modelStatus);
   const grabMeta = formatGrabState(grabState);
   const videoAspect = activeDimensions
@@ -818,18 +861,21 @@ function TrackingWorkspace({
   return (
     <div className="flex-1 flex flex-col">
       {/* Top Control Bar */}
-      <header className="border-b border-zinc-800 bg-zinc-900/70 px-4 py-3">
-        <div className="mx-auto max-w-7xl flex flex-wrap items-center justify-between gap-3">
+      <header className="border-b border-zinc-800/80 bg-[#0c0f16]/90 px-4 py-2.5 backdrop-blur-md">
+        <div className="mx-auto max-w-[1680px] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold tracking-wider text-zinc-200">
+            <div className="flex items-center gap-2 font-mono text-xs font-semibold tracking-wider text-zinc-100">
               <span
                 className={`inline-block h-2 w-2 rounded-full ${
                   activeStreamEntry?.status === 'ONLINE'
-                    ? 'bg-emerald-400'
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
                     : 'bg-zinc-600'
                 }`}
               />
-              <span>DulyaIndustry // PHASE_15</span>
+              <span>DulyaIndustry</span>
+              <span className="rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-medium tracking-widest text-zinc-400">
+                STUDIO
+              </span>
             </div>
             <span
               className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${statusMeta.badgeClass}`}
@@ -993,10 +1039,10 @@ function TrackingWorkspace({
         </div>
       </header>
 
-      {/* Workspace Body */}
-      <main className="mx-auto w-full max-w-7xl flex-1 p-4 grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-4">
+      {/* Workspace Body: full-height fixed 3D viewport + scrollable right inspector on desktop */}
+      <main className="mx-auto w-full max-w-[1680px] flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-3.5 lg:h-[calc(100vh-108px)] lg:overflow-hidden">
         {/* Left: Primary 3D Physics Stage + Collapsible Local 2D Camera PiP */}
-        <section className="relative min-h-[460px] lg:min-h-[600px] overflow-hidden rounded border border-zinc-800 bg-zinc-950">
+        <section className="relative min-h-[500px] lg:min-h-0 lg:h-full overflow-hidden rounded-lg border border-zinc-800/85 bg-[#07090e] shadow-[0_0_0_1px_rgba(255,255,255,0.02)]">
           <Scene3D
             frameStream={frameStream}
             streamEntriesRef={streamEntriesRef}
@@ -1132,10 +1178,25 @@ function TrackingWorkspace({
               )}
             </div>
           </div>
+
+          {/* Desktop Keyboard Shortcut Hint Strip */}
+          <div className="pointer-events-none hidden lg:flex absolute bottom-3 left-1/2 -translate-x-1/2 z-10 items-center gap-2.5 rounded-full border border-zinc-800/80 bg-[#0b0e14]/80 px-3 py-1 font-mono text-[10px] text-zinc-400 backdrop-blur-md">
+            <span><kbd className="text-zinc-200">C</kbd> Cam</span>
+            <span className="text-zinc-700">·</span>
+            <span><kbd className="text-zinc-200">R</kbd> Reset</span>
+            <span className="text-zinc-700">·</span>
+            <span><kbd className="text-zinc-200">M</kbd> Mirror</span>
+            <span className="text-zinc-700">·</span>
+            <span><kbd className="text-zinc-200">F</kbd> Filter</span>
+            <span className="text-zinc-700">·</span>
+            <span><kbd className="text-zinc-200">P</kbd> Pose</span>
+            <span className="text-zinc-700">·</span>
+            <span><kbd className="text-zinc-200">H</kbd> PiP</span>
+          </div>
         </section>
 
-        {/* Right: Shared 3D Room, Multi-Camera Streams, Calibration & Fusion, Diagnostics HUD & Packet Inspector */}
-        <aside className="flex flex-col gap-4">
+        {/* Right: Independently Scrollable Pro Inspector Sidebar */}
+        <aside className="flex flex-col gap-3.5 lg:h-full lg:overflow-y-auto lg:pr-1">
           {sharedRoomProps && (
             <SharedRoomPanel
               canConnectSharedRoom={sharedRoomProps.canConnectSharedRoom}
