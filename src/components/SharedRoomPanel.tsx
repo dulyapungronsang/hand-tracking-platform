@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { SharedRoomState } from '../types/sharedRoom';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface SharedRoomPanelProps {
   canConnectSharedRoom: boolean;
@@ -30,6 +31,7 @@ export default function SharedRoomPanel({
   onLeaveRoom,
   embedded = false,
 }: SharedRoomPanelProps) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
   const [tab, setTab] = useState<'CREATE' | 'JOIN'>('JOIN');
   const [joinCode, setJoinCode] = useState('');
@@ -79,7 +81,7 @@ export default function SharedRoomPanel({
           className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-300 hover:text-zinc-100"
         >
           <span className="text-zinc-500">{expanded ? '▼' : '▶'}</span>
-          <span>Shared 3D Room</span>
+          <span>{t('sharedRoom.title')}</span>
         </button>
 
         {inSharedRoom && roomState ? (

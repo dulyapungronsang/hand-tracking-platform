@@ -29,10 +29,7 @@ function detectInitialLocale(): Locale {
   } catch {
     // Storage unavailable
   }
-  if (typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('th')) {
-    return 'th';
-  }
-  return 'en';
+  return 'th';
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);

@@ -7,6 +7,7 @@ import {
   type SandboxHudTelemetry,
   type SandboxObjectKind,
 } from '../types/sandbox';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface SandboxToolbarProps {
   interactionMode: InteractionMode;
@@ -43,6 +44,7 @@ export default function SandboxToolbar({
   telemetry,
   embedded = false,
 }: SandboxToolbarProps) {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
 
   const zeroGActive = !telemetry.gravityEnabled;
@@ -60,8 +62,8 @@ export default function SandboxToolbar({
       {/* Header Bar */}
       <div className="flex items-center justify-between border-b border-zinc-800 px-2.5 py-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="font-semibold tracking-wider text-zinc-200">
-            SANDBOX // {telemetry.objectCount}/16
+          <span className="font-semibold text-zinc-200">
+            {t('sandbox.title', { count: telemetry.objectCount })}
           </span>
           {telemetry.activeTwoHandScale !== null && (
             <span className="rounded border border-emerald-500/50 bg-emerald-500/20 px-1.5 py-0.2 text-[9px] font-bold text-emerald-300">

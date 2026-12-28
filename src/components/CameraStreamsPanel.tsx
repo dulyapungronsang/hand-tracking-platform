@@ -2,6 +2,7 @@ import type {
   CameraStreamEntry,
   SourceSelection,
 } from '../types/stream';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface CameraStreamsPanelProps {
   streams: CameraStreamEntry[];
@@ -24,6 +25,7 @@ export default function CameraStreamsPanel({
   onToggleLocalDetector,
   embedded = false,
 }: CameraStreamsPanelProps) {
+  const { t } = useI18n();
   const isFused = sourceSelection.mode === 'FUSED';
   const isAuto = sourceSelection.mode === 'AUTO';
   const contributingSet = new Set(contributingCameras);
@@ -38,8 +40,8 @@ export default function CameraStreamsPanel({
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
         <div className="flex items-center gap-2">
-          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
-            Camera Streams ({streams.length})
+          <h2 className="text-[11px] font-semibold text-zinc-300">
+            {t('cameras.title', { count: streams.length })}
           </h2>
         </div>
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { buildDetectorJoinUrl, generateQrSvg } from '../utils/qrSvg';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface QrPairPopoverProps {
   groupCode: string;
@@ -14,6 +15,7 @@ export default function QrPairPopover({
   groupCode,
   groupPassword,
 }: QrPairPopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [includePassword, setIncludePassword] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -73,7 +75,7 @@ export default function QrPairPopover({
           <rect x="3" y="14" width="7" height="7" />
           <path d="M14 14h3v3h-3zM20 14v3M14 20h7" />
         </svg>
-        <span className="hidden sm:inline">Pair Cam</span>
+        <span className="hidden sm:inline">{t('topbar.pairCam')}</span>
       </button>
 
       {open && (
@@ -83,7 +85,7 @@ export default function QrPairPopover({
         >
           <div className="mb-2 flex items-center justify-between">
             <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
-              QR Instant Pair
+              {t('qr.title')}
             </span>
             <button
               type="button"
@@ -100,14 +102,14 @@ export default function QrPairPopover({
           </div>
 
           <div className="mb-2 flex items-center justify-between rounded border border-[var(--line-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]">
-            <span className="text-[var(--ink-muted)]">GROUP CODE</span>
+            <span className="text-[var(--ink-muted)]">{t('qr.groupCode')}</span>
             <strong className="hud-value tracking-widest text-[var(--ink-primary)]">
               {groupCode}
             </strong>
           </div>
 
-          <label className="mb-2 flex cursor-pointer items-center justify-between gap-2 text-[9px] text-[var(--ink-secondary)]">
-            <span>Include Password in QR</span>
+          <label className="mb-2 flex cursor-pointer items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
+            <span>{t('qr.includePassword')}</span>
             <input
               type="checkbox"
               checked={includePassword}
@@ -122,12 +124,11 @@ export default function QrPairPopover({
             onClick={() => void handleCopy()}
             className="hud-btn hud-btn-active w-full py-1.5 text-[10px]"
           >
-            {copied ? 'COPIED!' : 'Copy Join Link'}
+            {copied ? t('common.copied') : t('qr.copyLink')}
           </button>
 
-          <div className="mt-2 text-[8px] leading-snug text-[var(--ink-muted)]">
-            Scan with phone camera over <strong className="text-[var(--ink-secondary)]">HTTPS</strong>.
-            Credentials travel inside the client-side <code className="text-[var(--ink-secondary)]">#join=</code> hash only.
+          <div className="mt-2 text-[9px] leading-snug text-[var(--ink-muted)]">
+            {t('qr.note')}
           </div>
         </div>
       )}

@@ -421,7 +421,7 @@ export default function WorkstationShell({
                 style={{ backgroundColor: 'var(--bg-chassis)' }}
               >
                 <div className="flex items-center justify-between border-b border-[var(--line-subtle)] pb-1.5">
-                  <span className="hud-label">Utilities</span>
+                  <span className="hud-label">{t('topbar.utilities')}</span>
                   <button
                     type="button"
                     onClick={() => setMoreOpen(false)}
@@ -457,7 +457,7 @@ export default function WorkstationShell({
                     }}
                     className="hud-btn"
                   >
-                    Commands (⌘K)
+                    {t('topbar.commands')}
                   </button>
                   <button
                     type="button"
@@ -467,7 +467,7 @@ export default function WorkstationShell({
                     }}
                     className="hud-btn"
                   >
-                    Hotkeys (?)
+                    {t('topbar.hotkeys')}
                   </button>
                   <button
                     type="button"
@@ -480,7 +480,7 @@ export default function WorkstationShell({
                     }}
                     className={`hud-btn ${layout.bottomDockOpen ? 'hud-btn-active' : ''}`}
                   >
-                    {layout.bottomDockOpen ? 'Hide Dock' : 'Show Dock'}
+                    {layout.bottomDockOpen ? t('topbar.hideDock') : t('topbar.showDock')}
                   </button>
                   <button
                     type="button"
@@ -490,7 +490,7 @@ export default function WorkstationShell({
                     }}
                     className="hud-btn"
                   >
-                    Zen Mode
+                    {t('topbar.zenMode')}
                   </button>
                 </div>
               </div>
@@ -515,10 +515,10 @@ export default function WorkstationShell({
                 }`}
               >
                 {hardwareState === 'ESTOP'
-                  ? 'Clear E-Stop'
+                  ? t('topbar.clearEstop')
                   : isArmed
-                    ? 'Disarm'
-                    : 'Arm'}
+                    ? t('topbar.disarm')
+                    : t('topbar.arm')}
               </button>
               <button
                 type="button"
@@ -526,7 +526,7 @@ export default function WorkstationShell({
                 className="hud-estop"
                 title="Emergency Stop (Escape when armed)"
               >
-                E-STOP
+                {t('topbar.estop')}
               </button>
             </div>
           )}
@@ -572,9 +572,9 @@ export default function WorkstationShell({
                 <div className="hud-overlay flex items-center gap-1 px-1.5 py-1 opacity-35 transition-opacity duration-150 hover:opacity-100">
                   {(
                     [
-                      { id: 'STUDIO_MATTE', label: 'Matte' },
-                      { id: 'CHROMA_GREEN', label: 'OBS Green' },
-                      { id: 'PURE_BLACK', label: 'Black' },
+                      { id: 'STUDIO_MATTE', label: t('zen.matte') },
+                      { id: 'CHROMA_GREEN', label: t('zen.obsGreen') },
+                      { id: 'PURE_BLACK', label: t('zen.black') },
                     ] as const
                   ).map((bm) => (
                     <button
@@ -609,7 +609,7 @@ export default function WorkstationShell({
                         : ''
                     }`}
                   >
-                    Grid
+                    {t('zen.grid')}
                   </button>
                   <button
                     type="button"
@@ -618,7 +618,7 @@ export default function WorkstationShell({
                     }
                     className="hud-btn py-0.5 text-[9px]"
                   >
-                    Exit Zen [Tab]
+                    {t('topbar.exitZen')}
                   </button>
                 </div>
               </div>
@@ -639,7 +639,7 @@ export default function WorkstationShell({
                               : 'var(--ink-muted)',
                           }}
                         />
-                        Local Cam
+                        {t('topbar.localCam')}
                       </span>
                       <button
                         type="button"
@@ -662,7 +662,7 @@ export default function WorkstationShell({
                     }
                     className="hud-overlay px-3 py-1.5 font-mono text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   >
-                    + Show Local Cam
+                    {t('topbar.showLocalCam')}
                   </button>
                 )}
               </div>
@@ -692,11 +692,11 @@ export default function WorkstationShell({
                   [
                     {
                       id: 'BENCHMARK',
-                      label: 'BENCHMARK & REPLAY (Ph 15)',
+                      label: t('topbar.dockBench'),
                     },
                     {
                       id: 'BIOMECHANICS',
-                      label: 'BIOMECHANICS SPARKLINES (Ph 20)',
+                      label: t('topbar.dockBio'),
                     },
                   ] as const
                 ).map((dt) => (
@@ -770,7 +770,13 @@ export default function WorkstationShell({
                 style={{ borderBottom: '1px solid var(--line-subtle)' }}
               >
                 <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
-                  {RAIL_TABS.find((t) => t.id === layout.activeTab)?.title}
+                  {layout.activeTab === 'CAMERAS'
+                    ? t('topbar.tabCameras')
+                    : layout.activeTab === 'SANDBOX'
+                      ? t('topbar.tabSandbox')
+                      : layout.activeTab === 'ROBOT'
+                        ? t('topbar.tabRobot')
+                        : t('topbar.tabHardware')}
                 </span>
                 <button
                   type="button"
@@ -799,15 +805,15 @@ export default function WorkstationShell({
                 : 'none',
             }}
           >
-            {RAIL_TABS.map((t) => {
-              const active = layout.inspectorOpen && layout.activeTab === t.id;
-              const dimmed = isTabDimmed(t.id);
+            {RAIL_TABS.map((tab) => {
+              const active = layout.inspectorOpen && layout.activeTab === tab.id;
+              const dimmed = isTabDimmed(tab.id);
               return (
                 <button
-                  key={t.id}
+                  key={tab.id}
                   type="button"
-                  onClick={() => handleRailClick(t.id)}
-                  title={t.title}
+                  onClick={() => handleRailClick(tab.id)}
+                  title={tab.title}
                   className="relative flex w-full flex-col items-center gap-0.5 py-2 font-mono text-[8px] font-semibold tracking-wider transition-colors duration-75"
                   style={{
                     color: active
@@ -827,8 +833,16 @@ export default function WorkstationShell({
                       style={{ backgroundColor: 'var(--sig-cyan)' }}
                     />
                   )}
-                  {t.icon}
-                  <span>{t.short}</span>
+                  {tab.icon}
+                  <span>
+                    {tab.id === 'CAMERAS'
+                      ? t('rail.cam')
+                      : tab.id === 'SANDBOX'
+                        ? t('rail.sbx')
+                        : tab.id === 'ROBOT'
+                          ? t('rail.bot')
+                          : t('rail.hil')}
+                  </span>
                 </button>
               );
             })}

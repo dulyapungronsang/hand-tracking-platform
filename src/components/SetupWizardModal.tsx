@@ -8,6 +8,7 @@ import { getArucoMarkerSvg } from '../vision/arucoDetector';
 import type { BoneCaptureStatus, BodyBoneProfile } from '../vision/boneCalibration';
 import { getCharucoBoardSvg } from '../vision/charucoDetector';
 import type { CameraCalibration } from '../vision/calibration';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface SetupWizardModalProps {
   open: boolean;
@@ -59,6 +60,7 @@ export default function SetupWizardModal({
   activePresetId,
   onLaunchPreset,
 }: SetupWizardModalProps) {
+  const { t } = useI18n();
   const camerasReady = streams.length >= 2;
   const calibratedCount = calibrations.size;
   const calibrationDone = calibratedCount > 0;
@@ -114,7 +116,7 @@ export default function SetupWizardModal({
         >
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
-              60-SECOND GUIDED SETUP
+              {t('wizard.title')}
             </span>
             <span className="hud-badge-signal">
               {camerasReady && calibrationDone && boneDone ? 'ALL READY' : 'WIZARD'}
@@ -396,8 +398,8 @@ export default function SetupWizardModal({
                 <div className="flex flex-col items-center gap-3 rounded border border-[var(--sig-cyan)]/60 bg-[var(--bg-panel)] py-6 text-center">
                   <div className="hud-label">
                     {boneCaptureStatus.phase === 'COUNTDOWN'
-                      ? 'STEP BACK INTO T-POSE'
-                      : 'HOLD T-POSE'}
+                      ? t('wizard.tposeReady')
+                      : t('wizard.tposeHold')}
                   </div>
                   <div
                     className="hud-value text-5xl font-bold"
@@ -453,7 +455,7 @@ export default function SetupWizardModal({
                       onClick={onStartTPoseCapture}
                       className="hud-btn hud-btn-active flex-1 py-2 text-[11px]"
                     >
-                      Start T-Pose (3s + 2s)
+                      {t('wizard.startTpose')}
                     </button>
                     <button
                       type="button"
@@ -463,7 +465,7 @@ export default function SetupWizardModal({
                       }}
                       className="hud-btn py-2 text-[10px]"
                     >
-                      Use Default Proportions
+                      {t('wizard.useDefault')}
                     </button>
                   </div>
                 </>
@@ -537,7 +539,7 @@ export default function SetupWizardModal({
             onClick={() => setStep((s) => Math.max(0, s - 1) as WizardStep)}
             className="hud-btn px-3 py-1.5"
           >
-            ← Back
+            ← {t('common.back')}
           </button>
           <div className="flex items-center gap-2">
             {step < 3 ? (
@@ -546,7 +548,7 @@ export default function SetupWizardModal({
                 onClick={() => setStep((s) => Math.min(3, s + 1) as WizardStep)}
                 className="hud-btn hud-btn-active px-3 py-1.5"
               >
-                Next →
+                {t('common.next')} →
               </button>
             ) : (
               <button
@@ -557,7 +559,7 @@ export default function SetupWizardModal({
                 }}
                 className="hud-btn hud-btn-active px-4 py-1.5 text-[11px]"
               >
-                Launch Workstation
+                {t('wizard.launch')}
               </button>
             )}
           </div>

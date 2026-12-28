@@ -102,7 +102,7 @@ export default function RobotControlPanel({
         onClick={() => setOpen((p) => !p)}
         className="flex w-full items-center justify-between px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-200 hover:bg-zinc-900"
       >
-        <span>{open ? '▼' : '▶'} Robot Twin (44 DOF PD)</span>
+        <span>{open ? '▼' : '▶'} {t('robot.panelTitle')}</span>
         <span className="text-[9px] text-cyan-300">240 Hz</span>
       </button>
 
@@ -208,7 +208,7 @@ export default function RobotControlPanel({
                           : 'border-zinc-700 bg-zinc-950 text-zinc-400'
                       }`}
                     >
-                      Mirror: {mirrorMode ? 'ON' : 'OFF'}
+                      {mirrorMode ? t('robot.mirrorOn') : t('robot.mirrorOff')}
                     </button>
                   )}
                   {onZeroRestPose && (
@@ -217,7 +217,7 @@ export default function RobotControlPanel({
                       onClick={onZeroRestPose}
                       className="rounded border border-zinc-700 bg-zinc-950 py-1 text-[10px] font-semibold text-zinc-200 hover:bg-zinc-800"
                     >
-                      Zero Rest Pose
+                      {t('robot.zeroRestPose')}
                     </button>
                   )}
                 </div>
@@ -231,31 +231,31 @@ export default function RobotControlPanel({
           {/* Telemetry Grid */}
           <div className="grid grid-cols-2 gap-1.5 text-[9px]">
             <div className="rounded bg-zinc-900 px-2 py-1">
-              <div className="text-zinc-500">ACTIVE DOF</div>
+              <div className="text-zinc-500">{t('robot.activeDof')}</div>
               <div className="text-zinc-100 font-semibold">{telemetry.activeDof}</div>
             </div>
             <div className="rounded bg-zinc-900 px-2 py-1">
-              <div className="text-zinc-500">RMS ERROR</div>
+              <div className="text-zinc-500">{t('robot.rmsError')}</div>
               <div className="text-cyan-300 font-semibold">
                 {telemetry.rmsTrackingErrorDeg.toFixed(1)}°
               </div>
             </div>
             <div className="rounded bg-zinc-900 px-2 py-1">
-              <div className="text-zinc-500">PEAK TORQUE</div>
+              <div className="text-zinc-500">{t('robot.peakTorque')}</div>
               <div className="truncate text-amber-300 font-semibold">
                 {telemetry.peakTorqueNm.toFixed(1)} Nm
               </div>
             </div>
             <div className="rounded bg-zinc-900 px-2 py-1">
-              <div className="text-zinc-500">POWER</div>
+              <div className="text-zinc-500">{t('robot.power')}</div>
               <div className="text-emerald-300 font-semibold">
                 {telemetry.totalPowerWatts.toFixed(1)} W
               </div>
             </div>
           </div>
 
-          <div className="truncate text-[9px] text-zinc-400">
-            Peak Joint: <strong className="text-zinc-200">{telemetry.peakJointId}</strong>
+          <div className="truncate text-[10px] text-zinc-400">
+            {t('robot.peakJoint')}: <strong className="text-zinc-200">{telemetry.peakJointId}</strong>
           </div>
 
           {/* Status Badges */}
@@ -559,7 +559,7 @@ export default function RobotControlPanel({
                 onClick={() => setTactileOpen((p) => !p)}
                 className="flex w-full items-center justify-between text-[9px] font-semibold uppercase tracking-wider text-zinc-300"
               >
-                <span>{tactileOpen ? '▼' : '▶'} Tactile Grasp (Ph 18)</span>
+                <span>{tactileOpen ? '▼' : '▶'} {t('robot.tactileTitle')}</span>
                 <span
                   className={
                     tactileTelemetry?.fragileCupCrushed

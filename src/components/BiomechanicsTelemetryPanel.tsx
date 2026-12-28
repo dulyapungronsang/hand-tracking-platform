@@ -7,6 +7,7 @@ import type {
   TelemetryHistorySample,
 } from '../types/hardware';
 import { getEsp32FirmwareStub } from '../robot/urdfExporter';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface BiomechanicsTelemetryPanelProps {
   settings: HardwareBridgeSettings;
@@ -152,6 +153,7 @@ export default function BiomechanicsTelemetryPanel({
   connectError,
   embedded = false,
 }: BiomechanicsTelemetryPanelProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(true);
   const [showStubModal, setShowStubModal] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -194,7 +196,7 @@ export default function BiomechanicsTelemetryPanel({
           onClick={() => setOpen((p) => !p)}
           className="flex w-full items-center justify-between px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-200 hover:bg-zinc-900"
         >
-          <span>{open ? '▼' : '▶'} HIL Bridge & Telemetry (Ph 20)</span>
+          <span>{open ? '▼' : '▶'} {t('hardware.panelTitle')}</span>
           <span
             className={`rounded border px-1.5 py-0.5 text-[8px] font-semibold ${STATE_BADGE[snapshot.state]}`}
           >
@@ -219,7 +221,7 @@ export default function BiomechanicsTelemetryPanel({
                   onClick={onClearEStop}
                   className="flex-1 rounded border border-amber-500/60 bg-amber-500/20 px-2 py-1.5 font-semibold text-amber-200 hover:bg-amber-500/30"
                 >
-                  Clear E-Stop
+                  {t('topbar.clearEstop')}
                 </button>
               ) : isArmed ? (
                 <button
@@ -227,7 +229,7 @@ export default function BiomechanicsTelemetryPanel({
                   onClick={onDisarm}
                   className="flex-1 rounded border border-zinc-600 bg-zinc-800 px-2 py-1.5 font-semibold text-zinc-100 hover:bg-zinc-700"
                 >
-                  DISARM
+                  {t('topbar.disarm')}
                 </button>
               ) : (
                 <button
@@ -236,7 +238,7 @@ export default function BiomechanicsTelemetryPanel({
                   onClick={onArm}
                   className="flex-1 rounded border border-emerald-500/50 bg-emerald-500/20 px-2 py-1.5 font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  ARM (1.5s)
+                  {t('topbar.arm')} (1.5s)
                 </button>
               )}
             </div>
@@ -249,7 +251,7 @@ export default function BiomechanicsTelemetryPanel({
 
             {/* Speed Limit Switch */}
             <div className="flex items-center justify-between gap-1">
-              <span className="text-zinc-500">SPEED LIMIT</span>
+              <span className="text-zinc-500">{t('hardware.speedLimit')}</span>
               <div className="flex overflow-hidden rounded border border-zinc-700">
                 {([0.2, 0.5, 1.0] as SpeedScalePreset[]).map((s) => (
                   <button
@@ -344,7 +346,7 @@ export default function BiomechanicsTelemetryPanel({
                     onClick={onDisconnect}
                     className="flex-1 rounded border border-zinc-600 bg-zinc-800 py-1 font-semibold text-zinc-200 hover:bg-zinc-700"
                   >
-                    Disconnect
+                    {t('hardware.disconnect')}
                   </button>
                 ) : (
                   <button
@@ -352,7 +354,7 @@ export default function BiomechanicsTelemetryPanel({
                     onClick={onConnect}
                     className="flex-1 rounded border border-cyan-500/50 bg-cyan-500/20 py-1 font-semibold text-cyan-200 hover:bg-cyan-500/30"
                   >
-                    Connect
+                    {t('hardware.connect')}
                   </button>
                 )}
                 <button
@@ -363,21 +365,21 @@ export default function BiomechanicsTelemetryPanel({
                       hilOverlayEnabled: !settings.hilOverlayEnabled,
                     })
                   }
-                  className={`rounded border px-2 py-1 text-[8px] font-semibold ${
+                  className={`rounded border px-2 py-1 text-[9px] font-semibold ${
                     settings.hilOverlayEnabled
                       ? 'border-amber-500/50 bg-amber-500/20 text-amber-300'
                       : 'border-zinc-700 bg-zinc-950 text-zinc-400'
                   }`}
                 >
-                  Ghost
+                  {t('hardware.ghost')}
                 </button>
                 {settings.transport === 'VIRTUAL_HIL' && isConnected && (
                   <button
                     type="button"
                     onClick={onInjectFault}
-                    className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-1 text-[8px] font-semibold text-rose-300 hover:bg-rose-500/25"
+                    className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-1 text-[9px] font-semibold text-rose-300 hover:bg-rose-500/25"
                   >
-                    Fault
+                    {t('hardware.fault')}
                   </button>
                 )}
               </div>
@@ -466,7 +468,7 @@ export default function BiomechanicsTelemetryPanel({
           <div className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded border border-zinc-700 bg-zinc-950 shadow-2xl">
             <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
               <span className="text-xs font-semibold text-cyan-300">
-                ESP32 Serial Bridge Firmware Stub (WebSerial)
+                {t('hardware.esp32Title')}
               </span>
               <div className="flex gap-2">
                 <button
@@ -474,14 +476,14 @@ export default function BiomechanicsTelemetryPanel({
                   onClick={handleCopyStub}
                   className="rounded border border-emerald-500/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200"
                 >
-                  {copied ? 'Copied!' : 'Copy'}
+                  {copied ? t('common.copied') : t('common.copy')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowStubModal(false)}
                   className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300"
                 >
-                  Close
+                  {t('common.close')}
                 </button>
               </div>
             </div>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { useI18n } from '../i18n/I18nContext';
 import { LOCAL_DISPLAY_CAMERA_ID } from '../hooks/useTrackingStream';
 import { HandWorkspaceMapper } from '../scene/handMapping';
 import type {
@@ -162,6 +163,7 @@ export default function CalibrationPanel({
   onClearAllCalibrations,
   embedded = false,
 }: CalibrationPanelProps) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [calibrationMethod, setCalibrationMethod] =
     useState<CalibrationMethod>('CHARUCO_BA');
@@ -958,7 +960,7 @@ export default function CalibrationPanel({
           className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-300 hover:text-zinc-100"
         >
           <span className="text-zinc-500">{expanded ? '▼' : '▶'}</span>
-          <span>Calibration & 3D Fusion</span>
+          <span>{t('calibration.title')}</span>
         </button>
 
         <button

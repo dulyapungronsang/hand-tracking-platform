@@ -5,6 +5,7 @@ import type {
   BenchmarkSparklines,
 } from '../vision/benchmarkSuite';
 import type { CameraCalibration } from '../vision/calibration';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface BenchmarkPanelProps {
   suiteRef: React.MutableRefObject<AccuracyBenchmarkSuite>;
@@ -74,6 +75,7 @@ export default function BenchmarkPanel({
   calibrationsRef,
   embedded = false,
 }: BenchmarkPanelProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(embedded);
   const [metrics, setMetrics] = useState<BenchmarkMetricsSnapshot>({
     reprojectionErrorPx: 0,
@@ -150,7 +152,7 @@ export default function BenchmarkPanel({
         onClick={() => setOpen((p) => !p)}
         className="flex w-full items-center justify-between px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-200 hover:bg-zinc-900"
       >
-        <span>{open ? '▼' : '▶'} Benchmark &amp; Replay (Phase 15)</span>
+        <span>{open ? '▼' : '▶'} {t('benchmark.title')}</span>
         <span className="text-[9px] text-cyan-300">
           {isReplaying ? 'REPLAY' : isRecording ? 'REC' : 'LIVE'}
         </span>
