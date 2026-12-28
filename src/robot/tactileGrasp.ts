@@ -434,13 +434,25 @@ export class TactileGraspSolver {
     }
 
     if (obj.spec.kind === 'FRAGILE_CUP') {
-      // Analytical sphere vs vertical capped cylinder
+      // Analytical sphere vs vertical capped cylinder (handles both shallow & deep interior contacts)
       const dx = padPos.x - obj.position.x;
       const dz = padPos.z - obj.position.z;
       const dy = padPos.y - obj.position.y;
       const r = obj.spec.halfExtents[0];
       const h = obj.spec.halfExtents[1];
       const horizDist = Math.hypot(dx, dz);
+
+      if (Math.abs(dy) <= h && horizDist <= r) {
+        // Interior contact: push outward along radial cylinder wall
+        const wallPen = r - horizDist + padRadius;
+        if (horizDist > 1e-5) {
+          outNormal.set(dx / horizDist, 0, dz / horizDist);
+        } else {
+          outNormal.set(1, 0, 0);
+        }
+        return wallPen;
+      }
+
       const clampedR = horizDist > r ? r : horizDist;
       const clampedY = Math.max(-h, Math.min(h, dy));
       const cx = horizDist > 1e-5 ? (dx / horizDist) * clampedR : 0;
