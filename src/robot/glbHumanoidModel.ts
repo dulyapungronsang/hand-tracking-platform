@@ -118,6 +118,9 @@ export class GlbHumanoidModel {
   private readonly vD = new THREE.Vector3();
   private readonly vE = new THREE.Vector3();
   private readonly vF = new THREE.Vector3();
+  private readonly vG = new THREE.Vector3();
+  private readonly vH = new THREE.Vector3();
+  private readonly vI = new THREE.Vector3();
   private readonly vUp = new THREE.Vector3(0, 1, 0);
   private readonly qSwing = new THREE.Quaternion();
   private readonly qTwist = new THREE.Quaternion();
@@ -134,6 +137,7 @@ export class GlbHumanoidModel {
     parentScene: THREE.Object3D,
     onStatusChange?: (status: GlbLoadStatus) => void
   ) {
+    this.loader.setCrossOrigin('anonymous');
     this.onStatusChange = onStatusChange;
     this.root.visible = false;
     parentScene.add(this.root);
@@ -438,68 +442,75 @@ export class GlbHumanoidModel {
 
   /**
    * Drives `.glb` skeleton strictly top-down using bind-pose world-vector alignment.
-   * Falls back smoothly to PdTorqueController joint angles during `Test Wave`.
+   * Returns active drive source for the live pipeline diagnostic bar.
    */
   public syncFromController(
     controller: PdTorqueController,
     frame: FusedHandFrame | null = null,
     dtSec = 1 / 60,
     testWaveEnabled = false
-  ): void {
-    if (!this.loaded || !this.modelGroup) return;
+  ): 'TEST_WAVE' | 'DIRECT_POSE' | 'HANDS_IK' | 'IDLE' {
+    if (!this.loaded || !this.modelGroup) return 'IDLE';
 
     const dt = clamp(dtSec, 0.001, 0.05);
-    const armAlpha = 1 - Math.exp(-16 * dt);
+    const armAlpha = 1 - Math.exp(-15 * dt);
     const fingerAlpha = 1 - Math.exp(-22 * dt);
 
-    // Use PD controller joint angles during Test Wave for crisp sinusoidal preview
-    if (testWaveEnabled || !frame || (!frame.pose3D && !frame.solvedBody && (frame.hands?.length ?? 0) === 0)) {
+    if (testWaveEnabled) {
       this.syncFromPdAngles(controller, armAlpha, fingerAlpha);
       this.root.updateMatrixWorld(true);
-      return;
+      return 'TEST_WAVE';
     }
 
-    const posePts = frame.solvedBody?.landmarks3D ?? frame.pose3D?.landmarks3D ?? null;
+    const posePts = frame?.solvedBody?.landmarks3D ?? frame?.pose3D?.landmarks3D ?? null;
     const hasPose = Boolean(posePts && posePts.length >= 25);
+    const hasHands = Boolean(frame?.hands && frame.hands.length > 0);
+    if (!frame || (!hasPose && !hasHands)) {
+      this.syncFromPdAngles(controller, armAlpha * 0.5, fingerAlpha * 0.5);
+      this.root.updateMatrixWorld(true);
+      return 'IDLE';
+    }
+
+    // FusedHandFrame landmarks are ALREADY in Three.js world space (+X right, +Y up, +Z toward viewer)
+    // and ALREADY mirrored by the upstream camera mapper. Avoid double-negating X!
     const singleCamZScale = frame.activeCameraCount <= 1 ? 0.75 : 1.0;
 
     const readPosePt = (idx: number, out: THREE.Vector3) => {
       const p = posePts![idx];
-      const mx = this.mirrorMode ? -p.x : p.x;
-      out.set(mx, p.y, p.z * singleCamZScale);
+      out.set(this.mirrorMode ? p.x : -p.x, p.y, p.z * singleCamZScale);
     };
 
-    // 1. Torso & Spine (top-down orthonormal basis)
+    // 1. Torso & Spine (strictly right-handed orthonormal basis)
     if (hasPose) {
-      const lShIdx = this.mirrorMode ? 12 : 11;
-      const rShIdx = this.mirrorMode ? 11 : 12;
-      const lHpIdx = this.mirrorMode ? 24 : 23;
-      const rHpIdx = this.mirrorMode ? 23 : 24;
-
-      readPosePt(lShIdx, this.vA);
-      readPosePt(rShIdx, this.vB);
-      readPosePt(lHpIdx, this.vC);
-      readPosePt(rHpIdx, this.vD);
+      readPosePt(11, this.vA);
+      readPosePt(12, this.vB);
+      readPosePt(23, this.vC);
+      readPosePt(24, this.vD);
 
       const midSh = this.vE.addVectors(this.vA, this.vB).multiplyScalar(0.5);
       const midHp = this.vF.addVectors(this.vC, this.vD).multiplyScalar(0.5);
-      const torsoUp = midSh.sub(midHp);
+      const torsoUp = this.vG.subVectors(midSh, midHp);
       if (torsoUp.lengthSq() > 1e-4) {
         torsoUp.normalize();
-        const right = this.vD.subVectors(this.vB, this.vA).normalize();
-        const fwd = new THREE.Vector3().crossVectors(right, torsoUp).normalize();
-        right.crossVectors(torsoUp, fwd).normalize();
-
-        this.matBasis.makeBasis(right, torsoUp, fwd);
-        this.qBasisLive.setFromRotationMatrix(this.matBasis);
-        if (this.captureNeutralPending) {
-          this.neutralTorsoQuatInv.copy(this.qBasisLive).invert();
-          this.captureNeutralPending = false;
+        const right = this.vH.subVectors(this.vB, this.vA);
+        if (right.lengthSq() > 1e-4) {
+          right.normalize();
+          const fwd = this.vI.crossVectors(right, torsoUp);
+          if (fwd.lengthSq() > 1e-4) {
+            fwd.normalize();
+            right.crossVectors(torsoUp, fwd).normalize();
+            this.matBasis.makeBasis(right, torsoUp, fwd);
+            this.qBasisLive.setFromRotationMatrix(this.matBasis);
+            if (this.captureNeutralPending) {
+              this.neutralTorsoQuatInv.copy(this.qBasisLive).invert();
+              this.captureNeutralPending = false;
+            }
+          }
         }
         const spineEntry = this.mapped.get('spine');
         if (spineEntry) {
-          const adjUp = torsoUp.applyQuaternion(this.neutralTorsoQuatInv);
-          this.alignBoneWorldDir(spineEntry, adjUp, armAlpha * 0.6);
+          this.vG.applyQuaternion(this.neutralTorsoQuatInv);
+          this.alignBoneWorldDir(spineEntry, this.vG, armAlpha * 0.6);
         }
       }
     }
@@ -512,8 +523,8 @@ export class GlbHumanoidModel {
       this.euler.setFromQuaternion(this.qTargetWorld, 'YXZ');
       this.euler.set(
         clamp(this.euler.x, -0.7, 0.7),
-        clamp(this.mirrorMode ? -this.euler.y : this.euler.y, -1.13, 1.13),
-        clamp(this.mirrorMode ? -this.euler.z : this.euler.z, -0.52, 0.52)
+        clamp(this.euler.y, -1.13, 1.13),
+        clamp(this.euler.z, -0.52, 0.52)
       );
       this.qSwing.setFromEuler(this.euler);
       this.qTargetWorld.copy(this.qSwing).multiply(headEntry.restWorldQuat);
@@ -532,35 +543,41 @@ export class GlbHumanoidModel {
       }
     }
 
-    // 3. Arms (UpperArm -> ForeArm top-down world vector alignment)
+    // 3. Arms (UpperArm -> ForeArm top-down world vector alignment, zero GC)
     if (hasPose) {
       for (const side of ['l', 'r'] as const) {
-        const shIdx = side === 'l' ? (this.mirrorMode ? 12 : 11) : (this.mirrorMode ? 11 : 12);
-        const elIdx = side === 'l' ? (this.mirrorMode ? 14 : 13) : (this.mirrorMode ? 13 : 14);
-        const wrIdx = side === 'l' ? (this.mirrorMode ? 16 : 15) : (this.mirrorMode ? 15 : 16);
+        const shIdx = side === 'l' ? 11 : 12;
+        const elIdx = side === 'l' ? 13 : 14;
+        const wrIdx = side === 'l' ? 15 : 16;
 
         readPosePt(shIdx, this.vA);
         readPosePt(elIdx, this.vB);
         readPosePt(wrIdx, this.vC);
 
-        const upperDir = this.vD.subVectors(this.vB, this.vA);
-        const foreDir = this.vE.subVectors(this.vC, this.vB);
+        this.vD.subVectors(this.vB, this.vA); // upperDir
+        this.vE.subVectors(this.vC, this.vB); // foreDir
         const upperEntry = this.mapped.get(`${side}_upper_arm`);
         const foreEntry = this.mapped.get(`${side}_forearm`);
 
-        let planeN: THREE.Vector3 | undefined;
-        if (upperDir.lengthSq() > 1e-4 && foreDir.lengthSq() > 1e-4) {
-          const uNorm = this.vF.copy(upperDir).normalize();
-          const fNorm = new THREE.Vector3().copy(foreDir).normalize();
-          if (Math.abs(uNorm.dot(fNorm)) < 0.94) {
-            planeN = new THREE.Vector3().crossVectors(uNorm, fNorm).normalize();
+        let hasPlane = false;
+        if (this.vD.lengthSq() > 1e-4 && this.vE.lengthSq() > 1e-4) {
+          this.vG.copy(this.vD).normalize();
+          this.vH.copy(this.vE).normalize();
+          if (Math.abs(this.vG.dot(this.vH)) < 0.94) {
+            this.vI.crossVectors(this.vG, this.vH).normalize();
+            hasPlane = this.vI.lengthSq() > 1e-4;
           }
         }
         if (upperEntry) {
-          this.alignBoneWorldDir(upperEntry, upperDir, armAlpha, planeN);
+          this.alignBoneWorldDir(
+            upperEntry,
+            this.vD,
+            armAlpha,
+            hasPlane ? this.vI : undefined
+          );
         }
         if (foreEntry) {
-          this.alignBoneWorldDir(foreEntry, foreDir, armAlpha);
+          this.alignBoneWorldDir(foreEntry, this.vE, armAlpha);
         }
       }
     }
@@ -568,14 +585,7 @@ export class GlbHumanoidModel {
     // 4. All 10 Fingers (orientation-invariant bend angles around bind-time curl axis)
     for (const hand of (frame.hands ?? []) as FusedHand[]) {
       if (!hand || hand.landmarks3D.length < 21) continue;
-      const side =
-        hand.handedness === 'Left'
-          ? this.mirrorMode
-            ? 'r'
-            : 'l'
-          : this.mirrorMode
-            ? 'l'
-            : 'r';
+      const side = hand.handedness === 'Left' ? 'l' : 'r';
       const lm = hand.landmarks3D;
 
       const bendAngle = (i0: number, i1: number, i2: number): number => {
@@ -597,12 +607,10 @@ export class GlbHumanoidModel {
         }
       };
 
-      // Thumb
       applyPhalanx(`${side}_thumb1`, bendAngle(0, 1, 2) * 0.7);
       applyPhalanx(`${side}_thumb2`, bendAngle(1, 2, 3));
       applyPhalanx(`${side}_thumb3`, bendAngle(2, 3, 4));
 
-      // 4 Fingers
       const defs: ReadonlyArray<[string, number, number, number, number]> = [
         ['index', 5, 6, 7, 8],
         ['middle', 9, 10, 11, 12],
@@ -615,26 +623,23 @@ export class GlbHumanoidModel {
         applyPhalanx(`${side}_${fname}3`, bendAngle(pip, dip, tip));
       }
 
-      // Hands-only fallback arm alignment when Pose is off-camera
+      // Hands-only arm alignment fallback when Pose is off-camera
       if (!hasPose) {
         const upperEntry = this.mapped.get(`${side}_upper_arm`);
         const foreEntry = this.mapped.get(`${side}_forearm`);
         const sign = side === 'l' ? 1 : -1;
         const w0 = lm[0];
-        const targetDir = this.vC.set(
-          (this.mirrorMode ? -w0.x : w0.x) - sign * 0.2,
-          w0.y - 1.08,
-          w0.z * 0.75 + 0.15
-        );
-        if (upperEntry) this.alignBoneWorldDir(upperEntry, targetDir, armAlpha);
+        this.vC.set(w0.x - sign * 0.2, w0.y - 1.08, w0.z * 0.75 + 0.15);
+        if (upperEntry) this.alignBoneWorldDir(upperEntry, this.vC, armAlpha);
         if (foreEntry) {
-          this.vD.set(targetDir.x * 0.4, Math.max(0.1, targetDir.y + 0.35), 0.45);
+          this.vD.set(this.vC.x * 0.4, Math.max(0.1, this.vC.y + 0.35), 0.45);
           this.alignBoneWorldDir(foreEntry, this.vD, armAlpha);
         }
       }
     }
 
     this.root.updateMatrixWorld(true);
+    return hasPose ? 'DIRECT_POSE' : 'HANDS_IK';
   }
 
   private syncFromPdAngles(

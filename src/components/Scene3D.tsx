@@ -606,14 +606,8 @@ export default function Scene3D({
     const wristMenu = new WristMenu3D(scene);
     const robotModel = new RobotModelManager(scene, setGlbStatus);
     robotModelRef.current = robotModel;
-    // Auto-try local /models/humanoid.glb, falling back to official Three.js Xbot.glb
-    void robotModel.glbHumanoid
-      .loadFromUrl(`${import.meta.env.BASE_URL}models/humanoid.glb`, 'humanoid.glb')
-      .then((ok) => {
-        if (!ok) {
-          void robotModel.glbHumanoid.loadFromUrl(THREEJS_XBOT_URL, 'Xbot.glb');
-        }
-      });
+    // Load official Three.js Xbot.glb directly (skips missing /models/humanoid.glb 404 HTML fallback)
+    void robotModel.glbHumanoid.loadFromUrl(THREEJS_XBOT_URL, 'Xbot.glb');
 
     // Drag-and-drop any rigged .glb/.gltf directly onto the 3D viewport
     const handleDragOver = (ev: DragEvent) => {
@@ -974,7 +968,7 @@ export default function Scene3D({
           grabController.ingestMappedHands(latestMappedHands, packet.timestamp);
           handModels.ingestPacketHands(latestMappedHands, packet.timestamp);
 
-          let singlePose3D = undefined;
+        let singlePose3D = undefined;
           if (showBodyPoseRef.current && packet.pose) {
             singlePose3D = fusionEngine.mapSingleCameraPose(
               packet,
@@ -985,6 +979,25 @@ export default function Scene3D({
               smoothingRef.current
             );
             poseModel.ingestPose(singlePose3D, nowMs);
+          }
+
+          if (fusedFrameRef) {
+            fusedFrameRef.current = {
+              timestamp: nowMs,
+              activeCameraCount: 1,
+              hands: latestMappedHands.map((mh) => ({
+                handedness: mh.handedness,
+                confidence: mh.score,
+                contributingCameras: ['local'],
+                pinchDistance: mh.metricPinchDistance,
+                landmarks3D: mh.joints.map((p) => ({
+                  x: p.x,
+                  y: p.y,
+                  z: p.z,
+                })),
+              })),
+              ...(singlePose3D ? { pose3D: singlePose3D } : {}),
+            };
           }
 
           if (packet.face) {
@@ -1186,11 +1199,16 @@ export default function Scene3D({
                 })),
               }
             : null);
+        const poseCount =
+          liveRobotFrame?.solvedBody?.landmarks3D?.length ??
+          liveRobotFrame?.pose3D?.landmarks3D?.length ??
+          0;
+        const handCount = liveRobotFrame?.hands?.length ?? 0;
         robotInputSourceRef.current = testWaveEnabledRef.current
           ? 'WAVE'
-          : liveRobotFrame?.pose3D || liveRobotFrame?.solvedBody
+          : poseCount >= 25
             ? 'POSE+HANDS'
-            : (liveRobotFrame?.hands?.length ?? 0) > 0
+            : handCount > 0
               ? 'HANDS_ONLY'
               : 'NO_INPUT';
         const baseX = rMode === 'SIDE_BY_SIDE' ? 0.9 : 0.0;
