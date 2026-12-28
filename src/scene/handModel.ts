@@ -40,6 +40,9 @@ interface SingleHandRig {
   group: THREE.Group;
   joints: THREE.Mesh[];
   bones: THREE.Mesh[];
+  palmMesh: THREE.Mesh;
+  palmPositions: Float32Array;
+  palmPosAttr: THREE.BufferAttribute;
   pinchMidpointMesh: THREE.Mesh;
   pinchBridgeMesh: THREE.Mesh;
   baseJointMat: THREE.MeshStandardMaterial;
@@ -285,6 +288,25 @@ export class HandModelManager {
       bones.push(mesh);
     }
 
+    // Translucent anatomical palm volume skin connecting #0-#1-#5-#9-#13-#17
+    const palmPositions = new Float32Array(4 * 3 * 3); // 4 triangles
+    const palmGeo = new THREE.BufferGeometry();
+    const palmPosAttr = new THREE.BufferAttribute(palmPositions, 3);
+    palmPosAttr.setUsage(THREE.DynamicDrawUsage);
+    palmGeo.setAttribute('position', palmPosAttr);
+    const palmMat = new THREE.MeshStandardMaterial({
+      color: boneHex,
+      roughness: 0.55,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const palmMesh = new THREE.Mesh(palmGeo, palmMat);
+    group.add(palmMesh);
+    this.disposables.push(palmGeo, palmMat);
+
     // Pinch midpoint orb & subtle pinch bridge cylinder between #4 and #8
     const pinchMidpointMesh = new THREE.Mesh(this.unitSphereGeo, pinchOrbMat);
     pinchMidpointMesh.visible = false;
@@ -298,6 +320,9 @@ export class HandModelManager {
       group,
       joints,
       bones,
+      palmMesh,
+      palmPositions,
+      palmPosAttr,
       pinchMidpointMesh,
       pinchBridgeMesh,
       baseJointMat,
@@ -318,6 +343,27 @@ export class HandModelManager {
       for (let i = 0; i < 21; i++) {
         rig.joints[i].position.copy(hand.joints[i]);
       }
+
+      // Update translucent palm fan (#0-#1-#5, #0-#5-#9, #0-#9-#13, #0-#13-#17)
+      const pp = rig.palmPositions;
+      const tris: ReadonlyArray<readonly [number, number, number]> = [
+        [0, 1, 5],
+        [0, 5, 9],
+        [0, 9, 13],
+        [0, 13, 17],
+      ];
+      let ptr = 0;
+      for (let t = 0; t < 4; t++) {
+        const [a, b, c] = tris[t];
+        const pa = hand.joints[a];
+        const pb = hand.joints[b];
+        const pc = hand.joints[c];
+        pp[ptr++] = pa.x; pp[ptr++] = pa.y; pp[ptr++] = pa.z;
+        pp[ptr++] = pb.x; pp[ptr++] = pb.y; pp[ptr++] = pb.z;
+        pp[ptr++] = pc.x; pp[ptr++] = pc.y; pp[ptr++] = pc.z;
+      }
+      rig.palmPosAttr.needsUpdate = true;
+      rig.palmMesh.geometry.computeVertexNormals();
 
       // Update 21 cylindrical bone segments
       const boneRadius = 0.0046;
