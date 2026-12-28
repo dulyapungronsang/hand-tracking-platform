@@ -762,39 +762,53 @@ export default function DetectorWorkspace({
         let packet: HandFramePacket | null = null;
         let totalLatencyMs = 0;
 
-        if (holisticReady && holisticTrackerRef.current) {
-          const hOut = holisticTrackerRef.current.detect(
-            videoEl,
-            now,
-            activeCameraIdRef.current
-          );
-          if (hOut) {
-            packet = hOut.packet;
-            totalLatencyMs = hOut.latencyMs;
-          }
-        } else if (tracker?.isReady()) {
-          const output = tracker.detect(
-            videoEl,
-            now,
-            activeCameraIdRef.current
-          );
-          if (output) {
-            packet = output.packet;
-            totalLatencyMs = output.latencyMs;
-            if (
-              trackingModeRef.current === 'HANDS_AND_POSE' &&
-              poseTrackerRef.current?.isReady()
-            ) {
-              const poseOut = poseTrackerRef.current.detectHalfCadence(
+        try {
+          if (holisticReady && holisticTrackerRef.current) {
+            const hOut = holisticTrackerRef.current.detect(
+              videoEl,
+              now,
+              activeCameraIdRef.current
+            );
+            if (hOut) {
+              packet = hOut.packet;
+              totalLatencyMs = hOut.latencyMs;
+            } else if (tracker?.isReady()) {
+              const output = tracker.detect(
                 videoEl,
-                now
+                now,
+                activeCameraIdRef.current
               );
-              if (poseOut.pose) {
-                packet.pose = poseOut.pose;
+              if (output) {
+                packet = output.packet;
+                totalLatencyMs = output.latencyMs;
               }
-              totalLatencyMs += poseOut.latencyMs;
+            }
+          } else if (tracker?.isReady()) {
+            const output = tracker.detect(
+              videoEl,
+              now,
+              activeCameraIdRef.current
+            );
+            if (output) {
+              packet = output.packet;
+              totalLatencyMs = output.latencyMs;
+              if (
+                trackingModeRef.current === 'HANDS_AND_POSE' &&
+                poseTrackerRef.current?.isReady()
+              ) {
+                const poseOut = poseTrackerRef.current.detectHalfCadence(
+                  videoEl,
+                  now
+                );
+                if (poseOut.pose) {
+                  packet.pose = poseOut.pose;
+                }
+                totalLatencyMs += poseOut.latencyMs;
+              }
             }
           }
+        } catch (err) {
+          console.warn('[DetectorLoop] Frame detection error (continuing):', err);
         }
 
         if (packet) {

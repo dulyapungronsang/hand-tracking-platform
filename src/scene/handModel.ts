@@ -32,7 +32,7 @@ interface DebugGhostRig {
   pointMat: THREE.PointsMaterial;
 }
 
-const HAND_HIDE_TIMEOUT_MS = 150;
+const HAND_HIDE_TIMEOUT_MS = 400;
 const FINGERTIP_SET = new Set([4, 8, 12, 16, 20]);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 

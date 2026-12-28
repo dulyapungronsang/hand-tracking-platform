@@ -268,6 +268,8 @@ export class HolisticTracker {
   private lastPoseFallback: TrackedPose | undefined = undefined;
   private lastFaceFallback: FaceTrackingData | undefined = undefined;
   private frameCounter = 0;
+  private consecutiveErrors = 0;
+  private disabledAfterErrors = false;
 
   async init(
     tier: ModelTier = 'LITE',
@@ -470,7 +472,7 @@ export class HolisticTracker {
   }
 
   isReady(): boolean {
-    if (this.closed) return false;
+    if (this.closed || this.disabledAfterErrors) return false;
     return (
       this.holistic !== null ||
       (this.poseFallback !== null &&
@@ -500,15 +502,28 @@ export class HolisticTracker {
     this.lastTimestampMs = monotonicTs;
     this.frameCounter += 1;
 
-    if (this.holistic) {
-      return this.detectUnifiedHolistic(video, monotonicTs, timestampMs, cameraId);
+    try {
+      const result = this.holistic
+        ? this.detectUnifiedHolistic(video, monotonicTs, timestampMs, cameraId)
+        : this.detectDynamicRoiFallback(
+            video,
+            monotonicTs,
+            timestampMs,
+            cameraId
+          );
+      this.consecutiveErrors = 0;
+      return result;
+    } catch (err) {
+      this.consecutiveErrors += 1;
+      console.warn(
+        `[HolisticTracker] Detection error (${this.consecutiveErrors}/3):`,
+        err
+      );
+      if (this.consecutiveErrors >= 3) {
+        this.disabledAfterErrors = true;
+      }
+      return null;
     }
-    return this.detectDynamicRoiFallback(
-      video,
-      monotonicTs,
-      timestampMs,
-      cameraId
-    );
   }
 
   private detectUnifiedHolistic(

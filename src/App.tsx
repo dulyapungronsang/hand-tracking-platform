@@ -485,7 +485,15 @@ function TrackingWorkspace({
     if (!holisticTrackerRef.current) {
       holisticTrackerRef.current = new HolisticTracker();
     }
-    void holisticTrackerRef.current.init('LITE');
+    void holisticTrackerRef.current.init('LITE', (status, err) => {
+      if (status === 'ready-gpu' || status === 'ready-cpu') {
+        modelStatusRef.current = status;
+        modelErrorRef.current = null;
+        setHud((prev) => ({ ...prev, modelStatus: status, modelError: null }));
+      } else if (status === 'error' && err) {
+        console.warn('[App] Holistic init failed, falling back to HandTracker:', err);
+      }
+    });
   }, [localTrackingMode]);
 
   // Re-align canvas immediately on window/container resize or mirror flip
@@ -569,39 +577,54 @@ function TrackingWorkspace({
         let packet: HandFramePacket | null = null;
         let latencyMs = 0;
 
-        if (holisticReady && holisticTrackerRef.current) {
-          const hOut = holisticTrackerRef.current.detect(
-            videoEl,
-            now,
-            activeCameraIdRef.current
-          );
-          if (hOut) {
-            packet = hOut.packet;
-            latencyMs = hOut.latencyMs;
-          }
-        } else if (tracker?.isReady()) {
-          const output = tracker.detect(
-            videoEl,
-            now,
-            activeCameraIdRef.current
-          );
-          if (output) {
-            packet = output.packet;
-            latencyMs = output.latencyMs;
-            if (
-              localTrackingModeRef.current === 'HANDS_AND_POSE' &&
-              poseTrackerRef.current?.isReady()
-            ) {
-              const poseOut = poseTrackerRef.current.detectHalfCadence(
+        try {
+          if (holisticReady && holisticTrackerRef.current) {
+            const hOut = holisticTrackerRef.current.detect(
+              videoEl,
+              now,
+              activeCameraIdRef.current
+            );
+            if (hOut) {
+              packet = hOut.packet;
+              latencyMs = hOut.latencyMs;
+            } else if (tracker?.isReady()) {
+              // Seamless fallback to HandTracker if Holistic returns null/degrades
+              const output = tracker.detect(
                 videoEl,
-                now
+                now,
+                activeCameraIdRef.current
               );
-              if (poseOut.pose) {
-                packet.pose = poseOut.pose;
+              if (output) {
+                packet = output.packet;
+                latencyMs = output.latencyMs;
               }
-              latencyMs += poseOut.latencyMs;
+            }
+          } else if (tracker?.isReady()) {
+            const output = tracker.detect(
+              videoEl,
+              now,
+              activeCameraIdRef.current
+            );
+            if (output) {
+              packet = output.packet;
+              latencyMs = output.latencyMs;
+              if (
+                localTrackingModeRef.current === 'HANDS_AND_POSE' &&
+                poseTrackerRef.current?.isReady()
+              ) {
+                const poseOut = poseTrackerRef.current.detectHalfCadence(
+                  videoEl,
+                  now
+                );
+                if (poseOut.pose) {
+                  packet.pose = poseOut.pose;
+                }
+                latencyMs += poseOut.latencyMs;
+              }
             }
           }
+        } catch (err) {
+          console.warn('[TrackingLoop] Frame detection error (continuing):', err);
         }
 
         if (packet) {
