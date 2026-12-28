@@ -242,8 +242,22 @@ export default function Scene3D({
       const h = Math.max(1, container.clientHeight);
       renderer.setSize(w, h);
     };
+    const handlePreventBrowserAction = (ev: Event) => {
+      ev.preventDefault();
+    };
+    const handleMiddleMouseDown = (ev: MouseEvent) => {
+      if (ev.button === 1) {
+        ev.preventDefault();
+      }
+    };
+    renderer.domElement.style.touchAction = 'none';
+    renderer.domElement.style.userSelect = 'none';
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored, false);
+    renderer.domElement.addEventListener('auxclick', handlePreventBrowserAction, false);
+    renderer.domElement.addEventListener('contextmenu', handlePreventBrowserAction, false);
+    renderer.domElement.addEventListener('dragstart', handlePreventBrowserAction, false);
+    renderer.domElement.addEventListener('mousedown', handleMiddleMouseDown, false);
 
     // 2. OrbitControls
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -863,6 +877,10 @@ export default function Scene3D({
       trackedPropsModel.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+      renderer.domElement.removeEventListener('auxclick', handlePreventBrowserAction);
+      renderer.domElement.removeEventListener('contextmenu', handlePreventBrowserAction);
+      renderer.domElement.removeEventListener('dragstart', handlePreventBrowserAction);
+      renderer.domElement.removeEventListener('mousedown', handleMiddleMouseDown);
       sandboxObjects.dispose();
       physicsWorld.dispose();
       renderer.dispose();
@@ -918,8 +936,8 @@ export default function Scene3D({
         telemetry={sandboxTelemetry}
       />
 
-      {/* Phase 15 Real Props & Colliders Pills */}
-      <div className="pointer-events-auto absolute right-3 top-3 z-10 flex items-center gap-1.5 font-mono text-[9px]">
+      {/* Phase 15 Real Props & Colliders Pills (left side so it never overlaps SandboxToolbar) */}
+      <div className="pointer-events-auto absolute left-3 top-12 z-10 flex items-center gap-1.5 font-mono text-[9px]">
         <button
           type="button"
           onClick={() => setShowRealProps((p) => !p)}
