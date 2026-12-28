@@ -225,6 +225,77 @@ export default function DetectorWorkspace({
   const [inspectorPaused, setInspectorPaused] = useState(false);
   const [sampledJson, setSampledJson] = useState<string>('null');
 
+  // Phase 23: OLED Blackout Power-Saver, Wake Lock & 1-Hand Tripod Dock
+  const [blackoutEnabled, setBlackoutEnabled] = useState(false);
+  const blackoutEnabledRef = useRef(false);
+  blackoutEnabledRef.current = blackoutEnabled;
+  const [blackoutCorner, setBlackoutCorner] = useState(0);
+  const [wakeHoldProgress, setWakeHoldProgress] = useState(0);
+  const wakeHoldRafRef = useRef<number | null>(null);
+  const [calibAutoWoke, setCalibAutoWoke] = useState(false);
+  const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
+
+  // Burn-in safe position cycling across 4 corners every 30s
+  useEffect(() => {
+    if (!blackoutEnabled) return;
+    const t = window.setInterval(() => {
+      setBlackoutCorner((c) => (c + 1) % 4);
+    }, 30000);
+    return () => window.clearInterval(t);
+  }, [blackoutEnabled]);
+
+  // Auto-wake from Blackout when Display triggers ArUco / ChArUco calibration
+  useEffect(() => {
+    if ((markerScanSignal?.seq ?? 0) > 0 || (charucoBaScanSignal?.seq ?? 0) > 0) {
+      if (blackoutEnabledRef.current) {
+        setBlackoutEnabled(false);
+        setCalibAutoWoke(true);
+      }
+    }
+  }, [markerScanSignal?.seq, charucoBaScanSignal?.seq]);
+
+  const cancelWakeHold = () => {
+    if (wakeHoldRafRef.current !== null) {
+      cancelAnimationFrame(wakeHoldRafRef.current);
+      wakeHoldRafRef.current = null;
+    }
+    setWakeHoldProgress(0);
+  };
+
+  const beginWakeHold = () => {
+    cancelWakeHold();
+    const start = performance.now();
+    const tick = () => {
+      const p = Math.min(1, (performance.now() - start) / 800);
+      setWakeHoldProgress(p);
+      if (p >= 1) {
+        wakeHoldRafRef.current = null;
+        setWakeHoldProgress(0);
+        setBlackoutEnabled(false);
+        return;
+      }
+      wakeHoldRafRef.current = requestAnimationFrame(tick);
+    };
+    wakeHoldRafRef.current = requestAnimationFrame(tick);
+  };
+
+  const handleFlipCamera = () => {
+    if (devices.length < 2) return;
+    const curIdx = devices.findIndex((d) => d.deviceId === selectedDeviceId);
+    const next = devices[(curIdx + 1) % devices.length];
+    if (next) selectDevice(next.deviceId);
+  };
+
+  const handleCycleMobileMode = () => {
+    setTrackingMode((prev) =>
+      prev === 'HANDS_ONLY'
+        ? 'HOLISTIC_543'
+        : prev === 'HOLISTIC_543'
+          ? 'HANDS_AND_POSE'
+          : 'HANDS_ONLY'
+    );
+  };
+
   // Phase 8 Local Zero-Dep ArUco Marker Calibration state (runs ONLY during 2s scans)
   const [markerSizeCm, setMarkerSizeCm] = useState<number>(10);
   const [cameraFovDeg, setCameraFovDeg] = useState<number>(
@@ -841,8 +912,8 @@ export default function DetectorWorkspace({
             sendFullFaceMeshRef.current
           );
 
-          // 2. Skip 2D canvas draw when Power-Saver "Hide Video Preview" is enabled
-          if (!hidePreviewRef.current) {
+          // 2. Skip 2D canvas draw when Power-Saver or OLED Blackout is enabled
+          if (!hidePreviewRef.current && !blackoutEnabledRef.current) {
             drawHandOverlay(
               overlayEl,
               videoEl,
@@ -1794,6 +1865,207 @@ export default function DetectorWorkspace({
                 SOLVE & SEND TO DISPLAY
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 23: Floating Mobile Status Pill + Wake Lock dot */}
+      {isRunning && !blackoutEnabled && (
+        <div
+          className="hud-overlay pointer-events-none fixed left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 px-2.5 py-1 font-mono text-[9px] md:hidden"
+          style={{ marginTop: 'env(safe-area-inset-top)' }}
+        >
+          <span
+            className="inline-block h-1.5 w-1.5 rounded-full"
+            style={{
+              backgroundColor: wakeLockActive
+                ? 'var(--sig-nominal)'
+                : 'var(--ink-muted)',
+            }}
+            title={wakeLockActive ? 'Wake Lock Active' : 'Wake Lock Inactive'}
+          />
+          <span className="font-semibold text-[var(--sig-cyan)]">
+            {txMetrics.transportState}
+          </span>
+          <span className="hud-value">{Math.round(hud.fps)} FPS</span>
+          <span className="hud-value">{Math.round(txMetrics.latencyMs)}ms</span>
+          <span className="hud-value">
+            {(txMetrics.bytesPerFrame / 1024).toFixed(1)}KB/f
+          </span>
+          {calibAutoWoke && (
+            <button
+              type="button"
+              onClick={() => {
+                setCalibAutoWoke(false);
+                setBlackoutEnabled(true);
+              }}
+              className="pointer-events-auto rounded bg-amber-500/25 px-1 text-[8px] font-bold text-amber-200"
+            >
+              CALIBRATING
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Phase 23: 1-Hand Tripod Mobile Bottom Thumb Dock */}
+      {!blackoutEnabled && (
+        <nav
+          className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around gap-1 border-t border-[var(--line-default)] bg-[var(--bg-chassis)]/95 px-2 pt-1.5 font-mono md:hidden"
+          style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+        >
+          <button
+            type="button"
+            onClick={handleFlipCamera}
+            disabled={devices.length < 2}
+            className="hud-btn min-h-[52px] flex-1 flex-col gap-0.5 text-[9px]"
+          >
+            <span>⇄</span>
+            <span>Flip</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCycleMobileMode}
+            className="hud-btn hud-btn-active min-h-[52px] flex-1 flex-col gap-0.5 text-[9px]"
+          >
+            <span>◎</span>
+            <span>
+              {trackingMode === 'HANDS_ONLY'
+                ? 'HANDS'
+                : trackingMode === 'HOLISTIC_543'
+                  ? 'HOLISTIC'
+                  : 'H+POSE'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCalibAutoWoke(false);
+              setBlackoutEnabled(true);
+            }}
+            className="hud-btn min-h-[52px] flex-1 flex-col gap-0.5 text-[9px]"
+            style={{ color: 'var(--sig-caution)' }}
+          >
+            <span>◐</span>
+            <span>Blackout</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLensOpen(true)}
+            className="hud-btn min-h-[52px] flex-1 flex-col gap-0.5 text-[9px]"
+          >
+            <span>⊞</span>
+            <span>Scan</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setToolsSheetOpen((p) => !p)}
+            className="hud-btn min-h-[52px] flex-1 flex-col gap-0.5 text-[9px]"
+          >
+            <span>{toolsSheetOpen ? '▼' : '▲'}</span>
+            <span>Tools</span>
+          </button>
+        </nav>
+      )}
+
+      {/* Phase 23: Desktop OLED Blackout quick toggle button */}
+      {isRunning && !blackoutEnabled && (
+        <button
+          type="button"
+          onClick={() => {
+            setCalibAutoWoke(false);
+            setBlackoutEnabled(true);
+          }}
+          className="hud-btn fixed bottom-4 right-4 z-30 hidden px-3 py-1.5 text-[10px] md:inline-flex"
+          title="Enter OLED Blackout Power-Saver Mode (keeps video decoding + WebRTC active)"
+        >
+          ◐ Blackout
+        </button>
+      )}
+
+      {/* Phase 23: Slide-Up Mobile Tools Sheet Summary */}
+      {toolsSheetOpen && !blackoutEnabled && (
+        <div
+          className="fixed inset-0 z-40 flex items-end bg-black/60 md:hidden"
+          onClick={() => setToolsSheetOpen(false)}
+        >
+          <div
+            className="hud-scroll max-h-[72dvh] w-full overflow-y-auto rounded-t border-t border-[var(--line-default)] bg-[var(--bg-chassis)] p-4 font-mono text-[11px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded bg-[var(--line-strong)]" />
+            <div className="mb-3 flex items-center justify-between">
+              <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
+                Detector Tools
+              </span>
+              <button
+                type="button"
+                onClick={() => setToolsSheetOpen(false)}
+                className="hud-btn px-2 py-1 text-[9px]"
+              >
+                Close
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onToggleForceRelay(!forceRelay)}
+                className={`hud-btn py-2.5 ${forceRelay ? 'hud-badge-caution' : ''}`}
+              >
+                Relay: {forceRelay ? 'FORCED' : 'AUTO'}
+              </button>
+              <button
+                type="button"
+                onClick={onRetryP2P}
+                className="hud-btn py-2.5"
+              >
+                Retry P2P
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsSheetOpen(false);
+                  setLensOpen(true);
+                }}
+                className="hud-btn col-span-2 py-2.5"
+              >
+                Open ChArUco Lens Wizard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 23: Pure #000000 OLED Blackout Overlay (keeps <video> mounted & decoding!) */}
+      {blackoutEnabled && (
+        <div
+          className="fixed inset-0 z-50 select-none bg-[#000000] font-mono"
+          onPointerDown={beginWakeHold}
+          onPointerUp={cancelWakeHold}
+          onPointerLeave={cancelWakeHold}
+          onPointerCancel={cancelWakeHold}
+        >
+          <div
+            className="absolute max-w-[260px] space-y-1 text-[10px] text-[#98A2B3] opacity-30 transition-all duration-700"
+            style={{
+              top: blackoutCorner < 2 ? '12%' : 'auto',
+              bottom: blackoutCorner >= 2 ? '12%' : 'auto',
+              left: blackoutCorner % 2 === 0 ? '8%' : 'auto',
+              right: blackoutCorner % 2 === 1 ? '8%' : 'auto',
+            }}
+          >
+            <div>
+              STREAMING · {txMetrics.transportState} · {Math.round(hud.fps)} FPS ·{' '}
+              {Math.round(txMetrics.latencyMs)}ms
+            </div>
+            <div className="text-[9px]">Hold 0.8s anywhere to Wake</div>
+            {wakeHoldProgress > 0 && (
+              <div className="h-1 w-40 overflow-hidden rounded bg-zinc-900">
+                <div
+                  className="h-full bg-zinc-400"
+                  style={{ width: `${Math.round(wakeHoldProgress * 100)}%` }}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -8,6 +8,7 @@ import {
   type InspectorTab,
   type WorkstationLayoutState,
 } from '../types/workstation';
+import QrPairPopover from './QrPairPopover';
 
 export interface WorkstationShellProps {
   /** Top Command Bar (Zone A) */
@@ -230,6 +231,8 @@ export default function WorkstationShell({
               </button>
             )}
           </div>
+
+          {!isSoloMode && <QrPairPopover groupCode={groupCode} />}
 
           <span
             className={

@@ -11,6 +11,10 @@ import {
   setCustomServerUrl,
 } from '../services/groupApi';
 import type { AuthSession, GroupRole, GroupState } from '../types/group';
+import {
+  parseAndClearJoinHash,
+  type JoinHashPayload,
+} from '../utils/qrSvg';
 
 export interface GroupLobbyProps {
   authSession: AuthSession | null;
@@ -38,7 +42,11 @@ export default function GroupLobby({
   onEnteredGroup,
   onStartSoloMode,
 }: GroupLobbyProps) {
-  const initialInviteCode = getInviteCodeFromUrl();
+  const [qrJoinPayload] = useState<JoinHashPayload | null>(() =>
+    parseAndClearJoinHash()
+  );
+  const initialInviteCode =
+    qrJoinPayload?.groupCode ?? getInviteCodeFromUrl();
 
   // Backend Server URL config (supports GitHub Pages + remote Render / Cloudflare Tunnel)
   const [serverUrlInput, setServerUrlInput] = useState<string>(() =>
@@ -62,7 +70,9 @@ export default function GroupLobby({
   const [groupTab, setGroupTab] = useState<'join' | 'create'>('join');
   const [groupName, setGroupName] = useState('');
   const [groupCode, setGroupCode] = useState(initialInviteCode);
-  const [groupPassword, setGroupPassword] = useState('');
+  const [groupPassword, setGroupPassword] = useState(
+    () => qrJoinPayload?.password ?? ''
+  );
   const [role, setRole] = useState<GroupRole>(() =>
     initialInviteCode ? 'DETECTOR' : 'DISPLAY'
   );
@@ -224,6 +234,34 @@ export default function GroupLobby({
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center gap-4 p-4">
+        {/* Phase 23: QR Instant Pairing Ready Banner */}
+        {qrJoinPayload && (
+          <section className="w-full max-w-md rounded border border-cyan-500/50 bg-cyan-950/25 p-3 font-mono">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold text-cyan-300">
+                  QR Pairing Ready · Group {qrJoinPayload.groupCode}
+                </div>
+                <div className="mt-0.5 text-[10px] text-zinc-400">
+                  {authSession
+                    ? 'Ready to connect this phone as a DETECTOR camera.'
+                    : 'Sign in or register below to join immediately as DETECTOR.'}
+                </div>
+              </div>
+              {authSession && (
+                <button
+                  type="button"
+                  disabled={groupBusy}
+                  onClick={() => void executeGroupJoin('DETECTOR')}
+                  className="shrink-0 rounded border border-cyan-400/60 bg-cyan-500/20 px-3 py-2 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-50"
+                >
+                  Tap to Join as Camera
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Instant Solo 3D Workspace Card (Works 100% client-side on GitHub Pages without any server) */}
         <section className="w-full max-w-md rounded border border-emerald-500/35 bg-emerald-950/15 p-4 font-mono">
           <div className="flex items-center justify-between gap-3">
