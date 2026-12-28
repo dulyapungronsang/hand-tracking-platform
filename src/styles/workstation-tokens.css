@@ -210,3 +210,28 @@
 .hud-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--line-strong);
 }
+
+/* Thai Typography Safety Rules (prevents vowel/tone-mark clipping) */
+html[lang="th"] body,
+html[lang="th"] button,
+html[lang="th"] input,
+html[lang="th"] select,
+html[lang="th"] label {
+  font-family: "IBM Plex Sans Thai", "Noto Sans Thai", "Tahoma", sans-serif;
+  line-height: 1.45;
+  letter-spacing: 0 !important;
+}
+
+html[lang="th"] .hud-label {
+  font-family: "IBM Plex Sans Thai", "Noto Sans Thai", "Tahoma", sans-serif;
+  letter-spacing: 0 !important;
+  text-transform: none;
+  line-height: 1.45;
+}
+
+html[lang="th"] .hud-btn {
+  min-height: 34px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  line-height: 1.4;
+}

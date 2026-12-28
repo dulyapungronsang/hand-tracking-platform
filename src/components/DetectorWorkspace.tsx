@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAdaptiveFps } from '../hooks/useAdaptiveFps';
+import { useI18n } from '../i18n/I18nContext';
 import { useCamera } from '../hooks/useCamera';
 import type { MarkerCalibrationPosePayload } from '../services/socketClient';
 import type {
@@ -221,6 +222,7 @@ export default function DetectorWorkspace({
     modelError: null,
   });
 
+  const { locale, setLocale, t } = useI18n();
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorPaused, setInspectorPaused] = useState(false);
   const [sampledJson, setSampledJson] = useState<string>('null');
@@ -1995,15 +1997,33 @@ export default function DetectorWorkspace({
             <div className="mx-auto mb-3 h-1 w-10 rounded bg-[var(--line-strong)]" />
             <div className="mb-3 flex items-center justify-between">
               <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
-                Detector Tools
+                {t('detector.tools')}
               </span>
-              <button
-                type="button"
-                onClick={() => setToolsSheetOpen(false)}
-                className="hud-btn px-2 py-1 text-[9px]"
-              >
-                Close
-              </button>
+              <div className="flex items-center gap-1.5">
+                <div className="flex overflow-hidden rounded border border-[var(--line-default)] bg-[var(--bg-panel)] text-[10px] font-semibold">
+                  {(['th', 'en'] as const).map((lng) => (
+                    <button
+                      key={lng}
+                      type="button"
+                      onClick={() => setLocale(lng)}
+                      className={`px-2 py-1 uppercase ${
+                        locale === lng
+                          ? 'bg-cyan-500/20 text-cyan-300'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {lng}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToolsSheetOpen(false)}
+                  className="hud-btn px-2 py-1 text-[10px]"
+                >
+                  {t('common.close')}
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -2057,7 +2077,7 @@ export default function DetectorWorkspace({
               STREAMING · {txMetrics.transportState} · {Math.round(hud.fps)} FPS ·{' '}
               {Math.round(txMetrics.latencyMs)}ms
             </div>
-            <div className="text-[9px]">Hold 0.8s anywhere to Wake</div>
+            <div className="text-[10px]">{t('detector.wakeHint')}</div>
             {wakeHoldProgress > 0 && (
               <div className="h-1 w-40 overflow-hidden rounded bg-zinc-900">
                 <div

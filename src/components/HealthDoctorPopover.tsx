@@ -4,6 +4,7 @@ import type {
   HealthFixActionId,
   HealthReport,
 } from '../utils/systemHealthDoctor';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface HealthDoctorPopoverProps {
   report: HealthReport;
@@ -22,6 +23,7 @@ export default function HealthDoctorPopover({
   report,
   onExecuteFix,
 }: HealthDoctorPopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -55,7 +57,7 @@ export default function HealthDoctorPopover({
       ? `${report.errorCount} ERR`
       : report.warnCount > 0
         ? `${report.warnCount} WARN`
-        : 'NOMINAL';
+        : t('common.nominal');
 
   return (
     <div ref={rootRef} className="relative">
@@ -79,7 +81,7 @@ export default function HealthDoctorPopover({
         >
           <div className="mb-2 flex items-center justify-between border-b border-[var(--line-subtle)] pb-1.5">
             <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
-              System Health Doctor
+              {t('health.title')}
             </span>
             <button
               type="button"
@@ -92,8 +94,8 @@ export default function HealthDoctorPopover({
 
           {report.diagnostics.length === 0 ? (
             <div className="space-y-1.5">
-              <div className="text-[10px] text-emerald-300">
-                All systems operating normally.
+              <div className="text-[11px] text-emerald-300">
+                {t('health.allOk')}
               </div>
               <div className="grid grid-cols-2 gap-1.5 pt-1">
                 {CATEGORIES.map((c) => (

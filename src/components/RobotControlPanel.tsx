@@ -20,6 +20,7 @@ import type {
   GlbLoadStatus,
   HumanoidFramingMode,
 } from '../robot/glbHumanoidModel';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface RobotControlPanelProps {
   settings: RobotControlSettings;
@@ -76,6 +77,7 @@ export default function RobotControlPanel({
   onToggleTestWave,
   inputSourceLabel = 'NO_INPUT',
 }: RobotControlPanelProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(true);
   const [muscleOpen, setMuscleOpen] = useState(false);
   const [tactileOpen, setTactileOpen] = useState(false);
@@ -104,8 +106,8 @@ export default function RobotControlPanel({
           {glbStatus && (
             <div className="space-y-1.5 rounded border border-zinc-800 bg-zinc-900/70 p-2 text-[9px]">
               <div className="flex items-center justify-between">
-                <span className="font-semibold uppercase tracking-wider text-cyan-300">
-                  3D Humanoid (.GLB)
+                <span className="font-semibold text-cyan-300">
+                  {t('robot.glbTitle')}
                 </span>
                 <span
                   className={
@@ -124,16 +126,20 @@ export default function RobotControlPanel({
                   ? glbStatus.sourceName
                   : glbStatus.errorMessage ?? glbStatus.sourceName}
               </div>
-              <div className="font-mono text-[9px] text-zinc-400">
-                Bones: {glbStatus.mappedBones}/{glbStatus.totalBones} · Input:{' '}
-                <strong className={inputSourceLabel === 'NO_INPUT' ? 'text-zinc-500' : 'text-emerald-300'}>
-                  {inputSourceLabel}
-                </strong>{' '}
-                · Mode: {muscleSettings?.driveMode === 'TENDON_MUSCLE' ? 'TENDON' : 'IDEAL_PD'}
+              <div className="text-[10px] text-zinc-400">
+                {t('robot.bonesMapped', {
+                  mapped: glbStatus.mappedBones,
+                  total: glbStatus.totalBones,
+                  input: inputSourceLabel,
+                  mode:
+                    muscleSettings?.driveMode === 'TENDON_MUSCLE'
+                      ? 'TENDON'
+                      : 'IDEAL_PD',
+                })}
               </div>
               <div className="flex gap-1">
-                <label className="flex-1 cursor-pointer rounded border border-cyan-500/40 bg-cyan-500/15 py-1 text-center font-semibold text-cyan-200 hover:bg-cyan-500/25">
-                  Upload .GLB
+                <label className="flex-1 cursor-pointer rounded border border-cyan-500/40 bg-cyan-500/15 py-1.5 text-center font-semibold text-cyan-200 hover:bg-cyan-500/25">
+                  {t('robot.uploadGlb')}
                   <input
                     type="file"
                     accept=".glb,.gltf"
@@ -148,21 +154,21 @@ export default function RobotControlPanel({
                 <button
                   type="button"
                   onClick={onLoadXbot}
-                  className="flex-1 rounded border border-zinc-700 bg-zinc-950 py-1 font-semibold text-zinc-200 hover:bg-zinc-800"
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-950 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800"
                 >
-                  Load Xbot
+                  {t('robot.loadXbot')}
                 </button>
                 {onToggleTestWave && (
                   <button
                     type="button"
                     onClick={onToggleTestWave}
-                    className={`flex-1 rounded border py-1 font-semibold ${
+                    className={`flex-1 rounded border py-1.5 font-semibold ${
                       testWaveEnabled
                         ? 'border-emerald-500/60 bg-emerald-500/25 text-emerald-200'
                         : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
                     }`}
                   >
-                    {testWaveEnabled ? 'Stop Wave' : 'Test Wave'}
+                    {testWaveEnabled ? t('robot.stopWave') : t('robot.testWave')}
                   </button>
                 )}
               </div>
@@ -173,19 +179,19 @@ export default function RobotControlPanel({
                       key={fm}
                       type="button"
                       onClick={() => onChangeFramingMode(fm)}
-                      className={`rounded border py-0.5 text-[8px] font-semibold ${
+                      className={`rounded border py-1 text-[10px] font-semibold ${
                         framingMode === fm
                           ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
                           : 'border-zinc-700 bg-zinc-950 text-zinc-400'
                       }`}
                     >
-                      {fm === 'FULL_BODY' ? 'Full Body' : 'Upper-Body'}
+                      {fm === 'FULL_BODY' ? t('robot.fullBody') : t('robot.upperBody')}
                     </button>
                   ))}
                 </div>
               )}
-              <div className="text-[8px] text-zinc-500">
-                Tip: Drop any rigged .glb/.gltf onto the 3D view.
+              <div className="text-[9px] text-zinc-500">
+                {t('robot.dropHint')}
               </div>
             </div>
           )}

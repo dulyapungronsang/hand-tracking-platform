@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  PRESET_BY_ID,
   WORKSTATION_PRESETS,
   type PresetId,
 } from '../config/workstationPresets';
+import { useI18n } from '../i18n/I18nContext';
+import type { TranslationKey } from '../i18n/translations';
 
 export interface PresetSelectorProps {
   activePresetId: PresetId;
@@ -22,6 +23,7 @@ export default function PresetSelector({
   diffCount,
   onSelectPreset,
 }: PresetSelectorProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -36,17 +38,17 @@ export default function PresetSelector({
     return () => window.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
-  const active = PRESET_BY_ID[activePresetId];
+  const labelKey = `presets.${activePresetId}.label` as TranslationKey;
 
   return (
     <div ref={rootRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((p) => !p)}
-        className="hud-btn h-7 gap-1.5 px-2 text-[9px] uppercase tracking-wider"
-        title="Switch Operating Preset (does not auto-arm Hardware HIL)"
+        className="hud-btn h-7 gap-1.5 px-2.5 text-[11px]"
+        title={t('presets.safetyNote')}
       >
-        <span style={{ color: 'var(--sig-cyan)' }}>{active.label}</span>
+        <span style={{ color: 'var(--sig-cyan)' }}>{t(labelKey)}</span>
         {isCustom && (
           <span
             className="rounded px-1 py-0.5 text-[8px] font-bold"
@@ -56,7 +58,7 @@ export default function PresetSelector({
               border: '1px solid rgba(245, 158, 11, 0.45)',
             }}
           >
-            CUSTOM +{diffCount}
+            {t('presets.custom', { count: diffCount })}
           </span>
         )}
         <span className="text-[var(--ink-muted)]">{open ? '▲' : '▼'}</span>
@@ -64,11 +66,11 @@ export default function PresetSelector({
 
       {open && (
         <div
-          className="hud-panel absolute right-0 top-8 z-40 w-72 overflow-hidden p-1.5 shadow-2xl"
+          className="hud-panel absolute right-0 top-9 z-40 w-72 overflow-hidden p-1.5 shadow-2xl"
           style={{ backgroundColor: 'var(--bg-chassis)' }}
         >
           <div className="mb-1 flex items-center justify-between px-1.5 py-1">
-            <span className="hud-label">Operating Presets</span>
+            <span className="hud-label">{t('presets.title')}</span>
             {isCustom && (
               <button
                 type="button"
@@ -76,10 +78,10 @@ export default function PresetSelector({
                   onSelectPreset(activePresetId);
                   setOpen(false);
                 }}
-                className="hud-btn py-0.5 text-[8px]"
+                className="hud-btn py-0.5 text-[9px]"
                 style={{ color: 'var(--sig-caution)' }}
               >
-                Reset to Preset
+                {t('presets.reset')}
               </button>
             )}
           </div>
@@ -105,11 +107,11 @@ export default function PresetSelector({
                       : '1px solid var(--line-subtle)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-semibold text-[var(--ink-primary)]">
-                      {preset.label}
+                      {t(`presets.${preset.id}.label` as TranslationKey)}
                     </span>
-                    <span className="flex items-center gap-1 text-[8px]">
+                    <span className="flex items-center gap-1 text-[9px]">
                       <span
                         className="rounded px-1 py-0.5"
                         style={{
@@ -119,22 +121,22 @@ export default function PresetSelector({
                             : 'var(--ink-secondary)',
                         }}
                       >
-                        {preset.badge}
+                        {t(`presets.${preset.id}.badge` as TranslationKey)}
                       </span>
                       {selected && !isCustom && (
                         <span style={{ color: 'var(--sig-nominal)' }}>●</span>
                       )}
                     </span>
                   </div>
-                  <div className="text-[9px] leading-snug text-[var(--ink-secondary)]">
-                    {preset.summary}
+                  <div className="text-[10px] leading-snug text-[var(--ink-secondary)]">
+                    {t(`presets.${preset.id}.summary` as TranslationKey)}
                   </div>
                 </button>
               );
             })}
           </div>
-          <div className="mt-1.5 border-t border-[var(--line-subtle)] px-1.5 pt-1 text-[8px] text-[var(--ink-muted)]">
-            Presets never auto-arm Hardware HIL or clear active E-Stop.
+          <div className="mt-1.5 border-t border-[var(--line-subtle)] px-1.5 pt-1 text-[9px] text-[var(--ink-muted)]">
+            {t('presets.safetyNote')}
           </div>
         </div>
       )}

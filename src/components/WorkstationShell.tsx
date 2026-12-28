@@ -9,6 +9,7 @@ import {
   type WorkstationLayoutState,
   type ZenBackdropMode,
 } from '../types/workstation';
+import { useI18n } from '../i18n/I18nContext';
 import QrPairPopover from './QrPairPopover';
 import HealthDoctorPopover from './HealthDoctorPopover';
 import WorkspaceBackupPopover from './WorkspaceBackupPopover';
@@ -167,6 +168,7 @@ export default function WorkstationShell({
   onBackupResetAll,
   onZenBackdropChange,
 }: WorkstationShellProps) {
+  const { locale, setLocale, t } = useI18n();
   const [layout, setLayout] = useState<WorkstationLayoutState>(() =>
     loadWorkstationLayout()
   );
@@ -344,9 +346,9 @@ export default function WorkstationShell({
         >
           {(
             [
-              { id: 'SANDBOX', label: 'SANDBOX' },
-              { id: 'ROBOT_TWIN', label: 'ROBOT TWIN' },
-              { id: 'SIDE_BY_SIDE', label: 'SIDE-BY-SIDE' },
+              { id: 'SANDBOX', label: t('topbar.sandbox') },
+              { id: 'ROBOT_TWIN', label: t('topbar.robotTwin') },
+              { id: 'SIDE_BY_SIDE', label: t('topbar.sideBySide') },
             ] as const
           ).map((vm, i) => (
             <button
@@ -371,15 +373,36 @@ export default function WorkstationShell({
           ))}
         </div>
 
-        {/* Right: Primary Controls (Preset, Local Cam, More ⋯, and E-STOP when active) */}
+        {/* Right: Primary Controls (Preset, Local Cam, TH|EN, More ⋯, and E-STOP when active) */}
         <div className="flex shrink-0 items-center gap-2">
           {presetSlot}
+          <div
+            className="flex shrink-0 items-center overflow-hidden rounded border border-[var(--line-default)] bg-[var(--bg-panel)] text-[10px] font-semibold"
+            title="Switch Language (TH / EN)"
+          >
+            {(['th', 'en'] as const).map((lng) => (
+              <button
+                key={lng}
+                type="button"
+                onClick={() => setLocale(lng)}
+                className="px-2 py-1.5 uppercase transition-colors duration-75"
+                style={{
+                  backgroundColor:
+                    locale === lng ? 'rgba(34, 211, 238, 0.16)' : 'transparent',
+                  color:
+                    locale === lng ? 'var(--sig-cyan)' : 'var(--ink-muted)',
+                }}
+              >
+                {lng}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={onToggleLocalCam}
             className={`hud-btn ${localCamActive ? 'hud-btn-active' : ''}`}
           >
-            Cam: {localCamActive ? 'On' : 'Off'}
+            {localCamActive ? t('topbar.camOn') : t('topbar.camOff')}
           </button>
 
           {/* Compact More (⋯) Popover housing secondary utilities */}

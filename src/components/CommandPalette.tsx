@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { WORKSTATION_HOTKEYS } from '../hooks/useWorkstationHotkeys';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface CommandPaletteItem {
   id: string;
@@ -10,6 +11,8 @@ export interface CommandPaletteItem {
     | 'ROBOT & SAFETY'
     | 'SANDBOX & TOOLS';
   label: string;
+  /** Optional bilingual keywords/aliases matched regardless of active locale */
+  searchAliases?: string;
   stateBadge?: string;
   shortcut?: string;
   danger?: boolean;
@@ -35,6 +38,7 @@ export default function CommandPalette({
   onClose,
   items,
 }: CommandPaletteProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -48,7 +52,9 @@ export default function CommandPalette({
 
   const filtered = useMemo(
     () =>
-      items.filter((it) => fuzzyMatch(query, `${it.group} ${it.label}`)),
+      items.filter((it) =>
+        fuzzyMatch(query, `${it.group} ${it.label} ${it.searchAliases ?? ''}`)
+      ),
     [items, query]
   );
 
@@ -115,7 +121,7 @@ export default function CommandPalette({
               setActiveIdx(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Search presets, workspaces, calibration, robot actions..."
+            placeholder={t('palette.placeholder')}
             className="w-full bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           <button
@@ -130,7 +136,7 @@ export default function CommandPalette({
         <div className="hud-scroll max-h-[360px] overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-3 py-6 text-center text-[10px] text-[var(--ink-muted)]">
-              No matching commands.
+              {t('palette.noResults')}
             </div>
           ) : (
             groups.map((grp) => (
@@ -193,6 +199,7 @@ export function HotkeyCheatsheetModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   if (!open) return null;
   return (
     <div
@@ -208,8 +215,8 @@ export function HotkeyCheatsheetModal({
           className="flex items-center justify-between px-4 py-2.5"
           style={{ borderBottom: '1px solid var(--line-default)' }}
         >
-          <span className="text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
-            Keyboard Shortcuts
+          <span className="text-xs font-semibold text-[var(--ink-primary)]">
+            {t('palette.hotkeysTitle')}
           </span>
           <button type="button" onClick={onClose} className="hud-btn px-2 py-0.5 text-[10px]">
             ✕
@@ -217,11 +224,8 @@ export function HotkeyCheatsheetModal({
         </div>
 
         <div className="space-y-3 p-4">
-          <div className="rounded border border-rose-500/50 bg-rose-950/40 px-3 py-2 text-[10px] text-rose-200">
-            <strong>ESCAPE PRIORITY:</strong> Whenever Hardware HIL is{' '}
-            <strong>ARMED</strong> or <strong>SOFT_START</strong>, pressing{' '}
-            <kbd className="rounded bg-rose-900 px-1">ESC</kbd> immediately triggers
-            Hard E-STOP — even while typing inside the Command Palette.
+          <div className="rounded border border-rose-500/50 bg-rose-950/40 px-3 py-2 text-[11px] text-rose-200">
+            {t('palette.escWarning')}
           </div>
 
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">

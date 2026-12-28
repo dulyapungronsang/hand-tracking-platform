@@ -6,6 +6,7 @@ import {
   resetAllWorkspaceData,
   type WorkspaceBackupV1,
 } from '../utils/workspaceBackup';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface WorkspaceBackupPopoverProps {
   onRestored: (data: WorkspaceBackupV1) => void;
@@ -16,6 +17,7 @@ export default function WorkspaceBackupPopover({
   onRestored,
   onResetAll,
 }: WorkspaceBackupPopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [confirmResetArmed, setConfirmResetArmed] = useState(false);
@@ -104,7 +106,7 @@ export default function WorkspaceBackupPopover({
         >
           <div className="flex items-center justify-between border-b border-[var(--line-subtle)] pb-1.5">
             <span className="hud-label" style={{ color: 'var(--sig-cyan)' }}>
-              Workspace Profile
+              {t('backup.title')}
             </span>
             <button
               type="button"
@@ -121,9 +123,9 @@ export default function WorkspaceBackupPopover({
               downloadWorkspaceBackup();
               setStatus({ kind: 'ok', text: 'Downloaded profile backup JSON.' });
             }}
-            className="hud-btn hud-btn-active w-full py-1.5 text-[10px]"
+            className="hud-btn hud-btn-active w-full py-1.5 text-[11px]"
           >
-            Export Profile (.json)
+            {t('backup.export')}
           </button>
 
           <input
@@ -139,9 +141,9 @@ export default function WorkspaceBackupPopover({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="hud-btn w-full py-1.5 text-[10px]"
+            className="hud-btn w-full py-1.5 text-[11px]"
           >
-            Import Profile (.json)
+            {t('backup.import')}
           </button>
 
           {status && (
@@ -179,12 +181,12 @@ export default function WorkspaceBackupPopover({
               }}
             >
               {confirmResetArmed
-                ? 'Click again to confirm wipe'
-                : 'Reset All Saved Data'}
+                ? t('backup.confirmReset')
+                : t('backup.resetAll')}
             </button>
           </div>
-          <div className="text-[8px] text-[var(--ink-muted)]">
-            Imports never auto-arm Hardware HIL or clear active E-Stop.
+          <div className="text-[9px] text-[var(--ink-muted)]">
+            {t('backup.safetyNote')}
           </div>
         </div>
       )}

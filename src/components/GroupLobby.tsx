@@ -15,6 +15,7 @@ import {
   parseAndClearJoinHash,
   type JoinHashPayload,
 } from '../utils/qrSvg';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface GroupLobbyProps {
   authSession: AuthSession | null;
@@ -42,6 +43,7 @@ export default function GroupLobby({
   onEnteredGroup,
   onStartSoloMode,
 }: GroupLobbyProps) {
+  const { locale, setLocale, t } = useI18n();
   const [qrJoinPayload] = useState<JoinHashPayload | null>(() =>
     parseAndClearJoinHash()
   );
@@ -197,6 +199,22 @@ export default function GroupLobby({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+            <div className="flex overflow-hidden rounded border border-zinc-700 bg-zinc-950 text-[10px] font-semibold">
+              {(['th', 'en'] as const).map((lng) => (
+                <button
+                  key={lng}
+                  type="button"
+                  onClick={() => setLocale(lng)}
+                  className={`px-2 py-1 uppercase ${
+                    locale === lng
+                      ? 'bg-cyan-500/20 text-cyan-300'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {lng}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => setShowServerConfig((prev) => !prev)}
@@ -240,12 +258,10 @@ export default function GroupLobby({
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-[11px] font-semibold text-cyan-300">
-                  QR Pairing Ready · Group {qrJoinPayload.groupCode}
+                  {t('lobby.qrReady', { code: qrJoinPayload.groupCode })}
                 </div>
                 <div className="mt-0.5 text-[10px] text-zinc-400">
-                  {authSession
-                    ? 'Ready to connect this phone as a DETECTOR camera.'
-                    : 'Sign in or register below to join immediately as DETECTOR.'}
+                  {authSession ? t('lobby.qrHintAuth') : t('lobby.qrHintLogin')}
                 </div>
               </div>
               {authSession && (
@@ -255,7 +271,7 @@ export default function GroupLobby({
                   onClick={() => void executeGroupJoin('DETECTOR')}
                   className="shrink-0 rounded border border-cyan-400/60 bg-cyan-500/20 px-3 py-2 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-50"
                 >
-                  Tap to Join as Camera
+                  {t('lobby.tapJoinCam')}
                 </button>
               )}
             </div>
