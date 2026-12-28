@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { UPPER_BODY_JOINTS } from '../types/robot';
 import type { PdTorqueController } from './pdTorqueController';
 import { RobotKinematicsTree } from './robotKinematics';
+import {
+  GlbHumanoidModel,
+  type GlbLoadStatus,
+  type HumanoidFramingMode,
+} from './glbHumanoidModel';
 
 const COLOR_LOW = new THREE.Color(0x22d3ee);  // Cyan < 40%
 const COLOR_MID = new THREE.Color(0xf59e0b);  // Amber 40-80%
@@ -14,6 +19,7 @@ const COLOR_HIGH = new THREE.Color(0xf43f5e); // Crimson > 80% or limit
  */
 export class RobotModelManager {
   public readonly rootGroup: THREE.Group;
+  public readonly glbHumanoid: GlbHumanoidModel;
   private readonly ghostGroup: THREE.Group;
   private readonly realGhostGroup: THREE.Group;
   private readonly linkGroups: Record<string, THREE.Group> = {};
@@ -30,10 +36,15 @@ export class RobotModelManager {
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
+  constructor(
+    scene: THREE.Scene,
+    onGlbStatusChange?: (status: GlbLoadStatus) => void
+  ) {
     this.rootGroup = new THREE.Group();
     this.rootGroup.visible = false;
     scene.add(this.rootGroup);
+
+    this.glbHumanoid = new GlbHumanoidModel(scene, onGlbStatusChange);
 
     this.ghostGroup = new THREE.Group();
     this.ghostGroup.visible = false;
@@ -273,14 +284,21 @@ export class RobotModelManager {
     baseZ: number,
     showRealHardwareGhost = false
   ): void {
-    this.rootGroup.visible = visible;
-    this.ghostGroup.visible = visible && showTargetGhost;
+    const useGlb = this.glbHumanoid.loaded;
+    this.glbHumanoid.root.visible = visible && useGlb;
+    this.rootGroup.visible = visible && !useGlb;
+    this.ghostGroup.visible = visible && showTargetGhost && !useGlb;
     this.realGhostGroup.visible =
       visible &&
       showRealHardwareGhost &&
       controller.hardwareBridge.state !== 'DISCONNECTED' &&
       controller.hardwareBridge.lastFeedback !== null;
     if (!visible) return;
+
+    if (useGlb) {
+      this.glbHumanoid.root.position.set(baseX, 0, baseZ);
+      this.glbHumanoid.syncFromController(controller);
+    }
 
     controller.kinematics.setBasePosition(baseX, baseY, baseZ);
     const mats = controller.kinematics.linkWorldMatrices;
@@ -353,7 +371,12 @@ export class RobotModelManager {
     }
   }
 
+  public setFramingMode(mode: HumanoidFramingMode): void {
+    this.glbHumanoid.setFramingMode(mode);
+  }
+
   public dispose(): void {
+    this.glbHumanoid.dispose();
     for (const d of this.disposables) {
       d.dispose();
     }

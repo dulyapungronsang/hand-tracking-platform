@@ -16,6 +16,10 @@ import type {
   NeuromotorSettings,
   NeuromotorTelemetry,
 } from '../types/neuromotor';
+import type {
+  GlbLoadStatus,
+  HumanoidFramingMode,
+} from '../robot/glbHumanoidModel';
 
 export interface RobotControlPanelProps {
   settings: RobotControlSettings;
@@ -35,6 +39,11 @@ export interface RobotControlPanelProps {
   onResetTableObjects?: () => void;
   onResetStandby: () => void;
   embedded?: boolean;
+  glbStatus?: GlbLoadStatus;
+  framingMode?: HumanoidFramingMode;
+  onChangeFramingMode?: (mode: HumanoidFramingMode) => void;
+  onUploadGlbFile?: (file: File) => void;
+  onLoadXbot?: () => void;
 }
 
 export default function RobotControlPanel({
@@ -55,6 +64,11 @@ export default function RobotControlPanel({
   onResetTableObjects,
   onResetStandby,
   embedded = false,
+  glbStatus,
+  framingMode = 'FULL_BODY',
+  onChangeFramingMode,
+  onUploadGlbFile,
+  onLoadXbot,
 }: RobotControlPanelProps) {
   const [open, setOpen] = useState(true);
   const [muscleOpen, setMuscleOpen] = useState(true);
@@ -80,6 +94,76 @@ export default function RobotControlPanel({
 
       {open && (
         <div className="space-y-2.5 border-t border-zinc-800 p-2.5 text-[10px]">
+          {/* 3D Humanoid Model (.GLB) Card */}
+          {glbStatus && (
+            <div className="space-y-1.5 rounded border border-zinc-800 bg-zinc-900/70 p-2 text-[9px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold uppercase tracking-wider text-cyan-300">
+                  3D Humanoid (.GLB)
+                </span>
+                <span
+                  className={
+                    glbStatus.state === 'LOADED'
+                      ? 'text-emerald-300'
+                      : glbStatus.state === 'ERROR'
+                        ? 'text-amber-300'
+                        : 'text-zinc-400'
+                  }
+                >
+                  {glbStatus.state}
+                </span>
+              </div>
+              <div className="truncate text-zinc-300">
+                {glbStatus.state === 'LOADED'
+                  ? `${glbStatus.sourceName} · ${glbStatus.mappedBones}/${glbStatus.totalBones} bones`
+                  : glbStatus.errorMessage ?? glbStatus.sourceName}
+              </div>
+              <div className="flex gap-1">
+                <label className="flex-1 cursor-pointer rounded border border-cyan-500/40 bg-cyan-500/15 py-1 text-center font-semibold text-cyan-200 hover:bg-cyan-500/25">
+                  Upload .GLB
+                  <input
+                    type="file"
+                    accept=".glb,.gltf"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onUploadGlbFile?.(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={onLoadXbot}
+                  className="flex-1 rounded border border-zinc-700 bg-zinc-950 py-1 font-semibold text-zinc-200 hover:bg-zinc-800"
+                >
+                  Load Xbot
+                </button>
+              </div>
+              {onChangeFramingMode && (
+                <div className="grid grid-cols-2 gap-1">
+                  {(['FULL_BODY', 'UPPER_BODY'] as const).map((fm) => (
+                    <button
+                      key={fm}
+                      type="button"
+                      onClick={() => onChangeFramingMode(fm)}
+                      className={`rounded border py-0.5 text-[8px] font-semibold ${
+                        framingMode === fm
+                          ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                          : 'border-zinc-700 bg-zinc-950 text-zinc-400'
+                      }`}
+                    >
+                      {fm === 'FULL_BODY' ? 'Full Body' : 'Upper-Body'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="text-[8px] text-zinc-500">
+                Tip: Drop any rigged .glb/.gltf onto the 3D view.
+              </div>
+            </div>
+          )}
+
           {/* Telemetry Grid */}
           <div className="grid grid-cols-2 gap-1.5 text-[9px]">
             <div className="rounded bg-zinc-900 px-2 py-1">

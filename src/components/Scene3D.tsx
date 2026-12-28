@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  THREEJS_XBOT_URL,
+  type GlbLoadStatus,
+  type HumanoidFramingMode,
+} from '../robot/glbHumanoidModel';
 import type { SharedRoomBridge } from '../hooks/useSharedRoom';
 import { AirDrawingEngine } from '../scene/airDrawing';
 import { FaceModelManager } from '../scene/faceModel';
@@ -297,6 +303,16 @@ export default function Scene3D({
   const robotSettingsRef = useRef<RobotControlSettings>(robotSettings);
   robotSettingsRef.current = robotSettings;
   const robotControllerRef = useRef<PdTorqueController | null>(null);
+  const robotModelRef = useRef<RobotModelManager | null>(null);
+  const [glbStatus, setGlbStatus] = useState<GlbLoadStatus>({
+    state: 'IDLE',
+    sourceName: 'Fallback Mannequin',
+    mappedBones: 0,
+    totalBones: 0,
+    errorMessage: null,
+  });
+  const [framingMode, setFramingMode] =
+    useState<HumanoidFramingMode>('FULL_BODY');
   const [robotTelemetry, setRobotTelemetry] = useState<RobotTwinTelemetry>({
     activeDof: 44,
     peakTorqueNm: 0,
@@ -312,7 +328,7 @@ export default function Scene3D({
     driveMode: 'TENDON_MUSCLE',
     strengthScale: 1.0,
     forceVelocityEnabled: true,
-    showMuscles: true,
+    showMuscles: false,
     showPulleys: true,
     xrayChassis: false,
   });
@@ -473,10 +489,10 @@ export default function Scene3D({
 
     // 1. Scene, Camera, Renderer
     const scene = new THREE.Scene();
-    const defaultBgColor = new THREE.Color(0x09090b);
+    const defaultBgColor = new THREE.Color(0x161a22);
     const chromaBgColor = new THREE.Color(0x00b140);
     const blackBgColor = new THREE.Color(0x000000);
-    const defaultFog = new THREE.FogExp2(0x09090b, 0.14);
+    const defaultFog = new THREE.FogExp2(0x161a22, 0.09);
     scene.background = defaultBgColor;
     scene.fog = defaultFog;
 
@@ -495,8 +511,16 @@ export default function Scene3D({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.15;
     container.appendChild(renderer.domElement);
+
+    // Studio IBL Environment Map so dark/metallic PBR shaders reflect clean studio light
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
 
     const handleContextLost = (ev: Event) => {
       ev.preventDefault();
@@ -535,25 +559,25 @@ export default function Scene3D({
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.update();
 
-    // 3. Studio Lighting
-    const hemiLight = new THREE.HemisphereLight(0xe4e4e7, 0x18181b, 0.75);
+    // 3. Studio 3-Point Lighting
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e222d, 0.65);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
-    keyLight.position.set(1.3, 2.6, 1.5);
+    const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.8);
+    keyLight.position.set(1.5, 2.9, 1.8);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 0.4;
     keyLight.shadow.camera.far = 6.5;
-    keyLight.shadow.camera.left = -1.6;
-    keyLight.shadow.camera.right = 1.6;
-    keyLight.shadow.camera.top = 1.6;
+    keyLight.shadow.camera.left = -1.8;
+    keyLight.shadow.camera.right = 1.8;
+    keyLight.shadow.camera.top = 2.0;
     keyLight.shadow.camera.bottom = -1.6;
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
-    rimLight.position.set(-1.6, 1.4, -1.5);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
+    rimLight.position.set(-1.6, 2.2, -1.8);
     scene.add(rimLight);
 
     // 4. Domain subsystems (Multi-Object Sandbox, Gestures, Air Drawing, Hands & Pose)
@@ -572,7 +596,33 @@ export default function Scene3D({
     const robotController = new PdTorqueController();
     robotControllerRef.current = robotController;
     const wristMenu = new WristMenu3D(scene);
-    const robotModel = new RobotModelManager(scene);
+    const robotModel = new RobotModelManager(scene, setGlbStatus);
+    robotModelRef.current = robotModel;
+    // Auto-try local /models/humanoid.glb, falling back to official Three.js Xbot.glb
+    void robotModel.glbHumanoid
+      .loadFromUrl(`${import.meta.env.BASE_URL}models/humanoid.glb`, 'humanoid.glb')
+      .then((ok) => {
+        if (!ok) {
+          void robotModel.glbHumanoid.loadFromUrl(THREEJS_XBOT_URL, 'Xbot.glb');
+        }
+      });
+
+    // Drag-and-drop any rigged .glb/.gltf directly onto the 3D viewport
+    const handleDragOver = (ev: DragEvent) => {
+      ev.preventDefault();
+    };
+    const handleDrop = (ev: DragEvent) => {
+      ev.preventDefault();
+      const file = ev.dataTransfer?.files?.[0];
+      if (!file) return;
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        void robotModel.glbHumanoid.loadFromFile(file);
+        setRobotViewMode('ROBOT_TWIN');
+      }
+    };
+    container.addEventListener('dragover', handleDragOver);
+    container.addEventListener('drop', handleDrop);
     const muscleModel = new MuscleModelManager(scene);
     const tactileVisuals = new TactileVisualsManager(
       scene,
@@ -1390,9 +1440,13 @@ export default function Scene3D({
       faceModel.dispose();
       trackedPropsModel.dispose();
       robotModel.dispose();
+      robotModelRef.current = null;
       muscleModel.dispose();
       tactileVisuals.dispose();
       wristMenu.dispose();
+      container.removeEventListener('dragover', handleDragOver);
+      container.removeEventListener('drop', handleDrop);
+      envTarget.dispose();
       void robotController.hardwareBridge.disconnect();
       robotControllerRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
@@ -2005,6 +2059,21 @@ export default function Scene3D({
           ROBOT: (
             <RobotControlPanel
               embedded
+              glbStatus={glbStatus}
+              framingMode={framingMode}
+              onChangeFramingMode={(mode) => {
+                setFramingMode(mode);
+                robotModelRef.current?.setFramingMode(mode);
+              }}
+              onUploadGlbFile={(file) => {
+                void robotModelRef.current?.glbHumanoid.loadFromFile(file);
+              }}
+              onLoadXbot={() => {
+                void robotModelRef.current?.glbHumanoid.loadFromUrl(
+                  THREEJS_XBOT_URL,
+                  'Xbot.glb'
+                );
+              }}
               settings={robotSettings}
               onUpdateSettings={setRobotSettings}
               telemetry={robotTelemetry}
