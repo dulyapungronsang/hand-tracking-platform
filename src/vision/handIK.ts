@@ -111,6 +111,11 @@ export function resetDefaultHandIKStates(): void {
   defaultStates.Right.initialized = false;
 }
 
+const _inSnap: THREE.Vector3[] = Array.from(
+  { length: 21 },
+  () => new THREE.Vector3()
+);
+
 /**
  * Applies lightweight anatomical bone-length stabilization and joint-angle clamping (IK)
  * to 21 3D hand landmarks so fingers never stretch, hyperextend backward, or twist sideways,
@@ -134,11 +139,14 @@ export function applyHandIK(
     return out;
   }
 
+  // Snapshot inputs before any writes so aliasing (`landmarks3D === outJoints`) is 100% safe
   for (let i = 0; i < 21; i++) {
-    out[i].copy(landmarks3D[i]);
+    _inSnap[i].copy(landmarks3D[i]);
+    out[i].copy(_inSnap[i]);
   }
+  const src = _inSnap;
 
-  const rawPalmLen = landmarks3D[0].distanceTo(landmarks3D[9]);
+  const rawPalmLen = src[0].distanceTo(src[9]);
   if (rawPalmLen < 0.025 || !Number.isFinite(rawPalmLen)) {
     return out;
   }
@@ -148,7 +156,7 @@ export function applyHandIK(
   for (let s = 0; s < 20; s++) {
     const [pIdx, cIdx] = BONE_SEGMENTS[s];
     const [minR, maxR] = BONE_PALM_RATIOS[s];
-    const rawSegLen = landmarks3D[pIdx].distanceTo(landmarks3D[cIdx]);
+    const rawSegLen = src[pIdx].distanceTo(src[cIdx]);
     const clampedSegLen = clamp(rawSegLen, palmLen * minR, palmLen * maxR);
 
     if (!boneState.initialized || boneState.emaLengths[s] <= 1e-4) {
@@ -165,13 +173,11 @@ export function applyHandIK(
   boneState.initialized = true;
 
   // 2. Build chirality-aware orthonormal palm basis from (#0, #5, #9, #17)
-  // lateralX points toward radial side for Right hand and ulnar side for Left hand
-  // so `palmarZ = lateralX x palmY` ALWAYS points strictly into palmar flexion!
-  const palmY = new THREE.Vector3().subVectors(landmarks3D[9], landmarks3D[0]);
+  const palmY = new THREE.Vector3().subVectors(src[9], src[0]);
   const rawLateral =
     handedness === 'Right'
-      ? new THREE.Vector3().subVectors(landmarks3D[5], landmarks3D[17])
-      : new THREE.Vector3().subVectors(landmarks3D[17], landmarks3D[5]);
+      ? new THREE.Vector3().subVectors(src[5], src[17])
+      : new THREE.Vector3().subVectors(src[17], src[5]);
 
   if (palmY.lengthSq() < 1e-6 || rawLateral.lengthSq() < 1e-6) {
     return out;
@@ -183,6 +189,27 @@ export function applyHandIK(
     return out;
   }
   palmarZ.normalize();
+
+  // Self-orient palmarZ against actual observed finger curl (immune to mirrored selfie label flips!)
+  let curlVote = 0;
+  const voteVec = new THREE.Vector3();
+  for (const [mcpIdx, pipIdx, , tipIdx] of FINGER_CHAINS) {
+    voteVec.subVectors(src[tipIdx], src[pipIdx]);
+    const vLen = voteVec.length();
+    if (vLen > 0.01) {
+      const mcpToPip = new THREE.Vector3().subVectors(src[pipIdx], src[mcpIdx]);
+      if (mcpToPip.length() > 0.01) {
+        voteVec.divideScalar(vLen);
+        mcpToPip.normalize();
+        const bend = new THREE.Vector3().subVectors(voteVec, mcpToPip);
+        curlVote += bend.dot(palmarZ);
+      }
+    }
+  }
+  if (curlVote < -0.25) {
+    palmarZ.negate();
+  }
+
   const lateralX = new THREE.Vector3()
     .crossVectors(palmY, palmarZ)
     .normalize();
@@ -195,7 +222,7 @@ export function applyHandIK(
     [13, 12],
     [17, 16],
   ] as const) {
-    tmpDir.subVectors(landmarks3D[mcpJointIdx], out[0]);
+    tmpDir.subVectors(src[mcpJointIdx], out[0]);
     if (tmpDir.lengthSq() > 1e-7) {
       tmpDir.normalize();
       out[mcpJointIdx]
@@ -239,7 +266,7 @@ export function applyHandIK(
     rayForward.crossVectors(palmarZ, rayLateral).normalize();
 
     // 3a. MCP Joint: clamp flexion (-20°..100°) and lateral splay (-25°..25°)
-    tmpDir.subVectors(landmarks3D[pipIdx], landmarks3D[mcpIdx]);
+    tmpDir.subVectors(src[pipIdx], src[mcpIdx]);
     if (tmpDir.lengthSq() < 1e-7) {
       mcpDir.copy(rayForward);
     } else {
@@ -290,7 +317,7 @@ export function applyHandIK(
       flexOrtho.negate();
     }
 
-    tmpDir.subVectors(landmarks3D[dipIdx], landmarks3D[pipIdx]);
+    tmpDir.subVectors(src[dipIdx], src[pipIdx]);
     if (tmpDir.lengthSq() < 1e-7) {
       pipDir.copy(mcpDir);
     } else {
@@ -334,7 +361,7 @@ export function applyHandIK(
       flexOrtho.negate();
     }
 
-    tmpDir.subVectors(landmarks3D[tipIdx], landmarks3D[dipIdx]);
+    tmpDir.subVectors(src[tipIdx], src[dipIdx]);
     if (tmpDir.lengthSq() < 1e-7) {
       dipDir.copy(pipDir);
     } else {
@@ -369,7 +396,7 @@ export function applyHandIK(
   // 4. Thumb Chain (#0 -> #1 -> #2 -> #3 -> #4): generous opposition/flexion cone limits
   // without over-constraining #4 so tight thumb-index pinching (< 0.045m) stays effortless.
   const prevThumbDir = new THREE.Vector3();
-  tmpDir.subVectors(landmarks3D[1], out[0]);
+  tmpDir.subVectors(src[1], out[0]);
   if (tmpDir.lengthSq() < 1e-7) {
     prevThumbDir.copy(lateralX);
   } else {
@@ -382,7 +409,7 @@ export function applyHandIK(
     [2, 3, 2],
     [3, 4, 3],
   ] as const) {
-    tmpDir.subVectors(landmarks3D[childIdx], landmarks3D[parentIdx]);
+    tmpDir.subVectors(src[childIdx], src[parentIdx]);
     if (tmpDir.lengthSq() < 1e-7) {
       tmpDir.copy(prevThumbDir);
     } else {
@@ -411,9 +438,9 @@ export function applyHandIK(
 
   // Pinch preservation: when raw thumb tip #4 and index tip #8 are in close pinch proximity (< 0.075m),
   // gently steer distal segment #3->#4 toward raw #4 so bone-length smoothing never widens a pinch!
-  const rawPinchDist = landmarks3D[4].distanceTo(landmarks3D[8]);
+  const rawPinchDist = src[4].distanceTo(src[8]);
   if (rawPinchDist < 0.075) {
-    tmpDir.subVectors(landmarks3D[4], out[3]);
+    tmpDir.subVectors(src[4], out[3]);
     if (tmpDir.lengthSq() > 1e-7) {
       tmpDir.normalize();
       out[4]

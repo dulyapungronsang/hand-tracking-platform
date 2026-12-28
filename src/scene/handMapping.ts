@@ -27,7 +27,7 @@ export interface MappedHand3D {
 const PALM_LANDMARK_INDICES = [0, 5, 9, 13, 17] as const;
 const NEUTRAL_PALM_SCALE = 0.23; // Comfortable ~50cm webcam distance -> Z = 0
 const PALM_SCALE_SPAN = 0.13;
-const HAND_TIMEOUT_MS = 150;
+const HAND_TIMEOUT_MS = 400;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
