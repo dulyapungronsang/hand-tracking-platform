@@ -27,6 +27,10 @@ import type {
   TactileGraspTelemetry,
 } from '../types/tactile';
 import type {
+  NeuromotorSettings,
+  NeuromotorTelemetry,
+} from '../types/neuromotor';
+import type {
   RobotControlSettings,
   RobotTwinTelemetry,
   RobotViewMode,
@@ -232,6 +236,46 @@ export default function Scene3D({
       fragileCupCrushed: false,
       taxels: [],
       objects: [],
+    });
+  // Phase 19 Neuromotor settings & throttled telemetry
+  const [neuromotorSettings, setNeuromotorSettings] =
+    useState<NeuromotorSettings>({
+      coContractionMode: 'AUTO',
+      manualCoContraction: 0.25,
+      fatigueEnabled: true,
+      fatigueRate: 5,
+      thermalViewEnabled: false,
+      reflexEnabled: true,
+      gazeMode: 'USER_GAZE',
+    });
+  const neuromotorSettingsRef = useRef<NeuromotorSettings>(neuromotorSettings);
+  neuromotorSettingsRef.current = neuromotorSettings;
+  const [neuromotorTelemetry, setNeuromotorTelemetry] =
+    useState<NeuromotorTelemetry>({
+      coContractionLevel: 0.08,
+      effectiveStiffnessScale: 1.0,
+      maxTempC: 36.5,
+      hottestMuscleId: '—',
+      avgFatigue: 0,
+      tremorRms: 0,
+      leftReflex: {
+        side: 'L',
+        phase: 'NORMAL',
+        trigger: 'NONE',
+        timerMs: 0,
+        peakImpactN: 0,
+      },
+      rightReflex: {
+        side: 'R',
+        phase: 'NORMAL',
+        trigger: 'NONE',
+        timerMs: 0,
+        peakImpactN: 0,
+      },
+      gazeYawRad: 0,
+      gazePitchRad: 0,
+      gazeMode: 'USER_GAZE',
+      safetyCutActive: false,
     });
   const [bsPanelOpen, setBsPanelOpen] = useState<boolean>(false);
   const [topBlendshapes, setTopBlendshapes] = useState<
@@ -939,7 +983,8 @@ export default function Scene3D({
           robotSettingsRef.current,
           muscleSettingsRef.current,
           tactileSettingsRef.current,
-          baseX
+          baseX,
+          neuromotorSettingsRef.current
         );
         robotModel.setXRayChassis(muscleSettingsRef.current.xrayChassis);
         robotModel.syncFromController(
@@ -954,7 +999,9 @@ export default function Scene3D({
           robotController.tendonRouter,
           robotController.muscleSolver,
           muscleSettingsRef.current.showMuscles,
-          muscleSettingsRef.current.showPulleys
+          muscleSettingsRef.current.showPulleys,
+          neuromotorSettingsRef.current.thermalViewEnabled,
+          robotController.fatigueModel.tempC
         );
         tactileVisuals.sync(
           robotController.tactileGrasp,
@@ -1009,6 +1056,11 @@ export default function Scene3D({
           setRobotTelemetry(robotController.getTelemetry());
           setMuscleTelemetry(robotController.getMuscleTelemetry());
           setTactileTelemetry(robotController.getTactileTelemetry());
+          setNeuromotorTelemetry(
+            robotController.getNeuromotorTelemetry(
+              neuromotorSettingsRef.current.gazeMode
+            )
+          );
         }
 
         if (latestBlendshapesRef && latestBlendshapesRef.length >= 52) {
@@ -1167,6 +1219,17 @@ export default function Scene3D({
             tactileSettings={tactileSettings}
             onUpdateTactileSettings={setTactileSettings}
             tactileTelemetry={tactileTelemetry}
+            neuromotorSettings={neuromotorSettings}
+            onUpdateNeuromotorSettings={setNeuromotorSettings}
+            neuromotorTelemetry={neuromotorTelemetry}
+            onCoolAllMuscles={() =>
+              robotControllerRef.current?.fatigueModel.coolAndRestAll()
+            }
+            onTestImpact={(side) =>
+              robotControllerRef.current?.reflexController.injectImpactPulse(
+                side
+              )
+            }
             onResetTableObjects={() =>
               robotControllerRef.current?.resetTableObjects(
                 robotViewModeRef.current === 'SIDE_BY_SIDE' ? 0.58 : 0.0

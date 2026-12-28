@@ -105,7 +105,9 @@ export class MuscleModelManager {
     router: TendonRouter,
     solver: MuscleTensionSolver,
     visible: boolean,
-    showPulleys: boolean
+    showPulleys: boolean,
+    thermalView = false,
+    tempsC?: Float32Array
   ): void {
     this.rootGroup.visible = visible;
     if (!visible) return;
@@ -168,11 +170,22 @@ export class MuscleModelManager {
       slot.belly.scale.set(r, segLen * 0.42, r);
 
       const ratio = solver.loadRatios[m];
-      const col =
-        ratio > 0.8 ? C_HIGH : ratio > 0.5 ? C_AMB : ratio > 0.25 ? C_TEAL : C_LOW;
-      slot.bellyMat.color.copy(col);
-      slot.bellyMat.emissive.copy(col);
-      slot.bellyMat.emissiveIntensity = 0.25 + Math.min(0.9, ratio * 0.75);
+      if (thermalView && tempsC) {
+        const tC = tempsC[m];
+        const tNorm = Math.max(0, Math.min(1, (tC - 36.5) / 28.5));
+        const col = tNorm > 0.6 ? C_HIGH : tNorm > 0.35 ? C_AMB : C_LOW;
+        slot.bellyMat.color.copy(col);
+        slot.bellyMat.emissive.copy(col);
+        slot.bellyMat.emissiveIntensity = 0.35 + tNorm * 0.9;
+      } else {
+        const col =
+          ratio > 0.8 ? C_HIGH : ratio > 0.5 ? C_AMB : ratio > 0.25 ? C_TEAL : C_LOW;
+        slot.bellyMat.color.copy(col);
+        slot.bellyMat.emissive.copy(col);
+        const overheatBoost = tempsC && tempsC[m] >= 58 ? 0.55 : 0;
+        slot.bellyMat.emissiveIntensity =
+          0.25 + Math.min(0.9, ratio * 0.75) + overheatBoost;
+      }
     }
   }
 

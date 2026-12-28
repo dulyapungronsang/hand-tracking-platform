@@ -11,6 +11,11 @@ import type {
   TactileControlSettings,
   TactileGraspTelemetry,
 } from '../types/tactile';
+import type {
+  GazeMode,
+  NeuromotorSettings,
+  NeuromotorTelemetry,
+} from '../types/neuromotor';
 
 export interface RobotControlPanelProps {
   settings: RobotControlSettings;
@@ -22,6 +27,11 @@ export interface RobotControlPanelProps {
   tactileSettings?: TactileControlSettings;
   onUpdateTactileSettings?: (next: TactileControlSettings) => void;
   tactileTelemetry?: TactileGraspTelemetry;
+  neuromotorSettings?: NeuromotorSettings;
+  onUpdateNeuromotorSettings?: (next: NeuromotorSettings) => void;
+  neuromotorTelemetry?: NeuromotorTelemetry;
+  onCoolAllMuscles?: () => void;
+  onTestImpact?: (side: 'L' | 'R') => void;
   onResetTableObjects?: () => void;
   onResetStandby: () => void;
 }
@@ -36,12 +46,18 @@ export default function RobotControlPanel({
   tactileSettings,
   onUpdateTactileSettings,
   tactileTelemetry,
+  neuromotorSettings,
+  onUpdateNeuromotorSettings,
+  neuromotorTelemetry,
+  onCoolAllMuscles,
+  onTestImpact,
   onResetTableObjects,
   onResetStandby,
 }: RobotControlPanelProps) {
   const [open, setOpen] = useState(true);
   const [muscleOpen, setMuscleOpen] = useState(true);
   const [tactileOpen, setTactileOpen] = useState(true);
+  const [neuroOpen, setNeuroOpen] = useState(true);
 
   return (
     <div className="pointer-events-auto w-72 overflow-hidden rounded border border-zinc-700/90 bg-zinc-950/90 font-mono shadow-xl backdrop-blur-md">
@@ -576,6 +592,236 @@ export default function RobotControlPanel({
                     className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[9px] text-zinc-200 hover:bg-zinc-800"
                   >
                     RESET TABLE OBJECTS
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Phase 19: Collapsible Neuromotor, Fatigue & Reflex */}
+          {neuromotorSettings && onUpdateNeuromotorSettings && (
+            <div className="border-t border-zinc-800 pt-2">
+              <button
+                type="button"
+                onClick={() => setNeuroOpen((p) => !p)}
+                className="flex w-full items-center justify-between text-[9px] font-semibold uppercase tracking-wider text-zinc-300"
+              >
+                <span>{neuroOpen ? '▼' : '▶'} Neuromotor &amp; Reflex (Ph 19)</span>
+                <span className="text-amber-300">
+                  {neuromotorTelemetry
+                    ? `${neuromotorTelemetry.maxTempC.toFixed(1)}°C`
+                    : '36.5°C'}
+                </span>
+              </button>
+
+              {neuroOpen && (
+                <div className="mt-2 space-y-2">
+                  {/* Co-contraction AUTO/MANUAL + Slider */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[9px] text-zinc-400">
+                      <span>
+                        Co-Contract:{' '}
+                        <strong className="text-zinc-200">
+                          {Math.round(
+                            (neuromotorTelemetry?.coContractionLevel ?? 0) * 100
+                          )}
+                          %
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateNeuromotorSettings({
+                            ...neuromotorSettings,
+                            coContractionMode:
+                              neuromotorSettings.coContractionMode === 'AUTO'
+                                ? 'MANUAL'
+                                : 'AUTO',
+                          })
+                        }
+                        className="rounded border border-zinc-700 px-1.5 py-0.5 text-[8px] text-cyan-300"
+                      >
+                        {neuromotorSettings.coContractionMode}
+                      </button>
+                    </div>
+                    {neuromotorSettings.coContractionMode === 'MANUAL' && (
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={neuromotorSettings.manualCoContraction}
+                        onChange={(e) =>
+                          onUpdateNeuromotorSettings({
+                            ...neuromotorSettings,
+                            manualCoContraction: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-cyan-400"
+                      />
+                    )}
+                  </div>
+
+                  {/* Fatigue / Thermal / Reflex Toggles */}
+                  <div className="grid grid-cols-3 gap-1 text-[8px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateNeuromotorSettings({
+                          ...neuromotorSettings,
+                          fatigueEnabled: !neuromotorSettings.fatigueEnabled,
+                        })
+                      }
+                      className={`rounded border px-1 py-1 ${
+                        neuromotorSettings.fatigueEnabled
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                      }`}
+                    >
+                      FATIGUE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateNeuromotorSettings({
+                          ...neuromotorSettings,
+                          fatigueRate:
+                            neuromotorSettings.fatigueRate === 1 ? 5 : 1,
+                        })
+                      }
+                      className="rounded border border-zinc-700 bg-zinc-900 px-1 py-1 text-zinc-200"
+                    >
+                      {neuromotorSettings.fatigueRate}x RATE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateNeuromotorSettings({
+                          ...neuromotorSettings,
+                          thermalViewEnabled:
+                            !neuromotorSettings.thermalViewEnabled,
+                        })
+                      }
+                      className={`rounded border px-1 py-1 ${
+                        neuromotorSettings.thermalViewEnabled
+                          ? 'border-rose-500/50 bg-rose-500/20 text-rose-300'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                      }`}
+                    >
+                      THERMAL
+                    </button>
+                  </div>
+
+                  {/* Reflex & Impact Test */}
+                  <div className="grid grid-cols-3 gap-1 text-[8px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateNeuromotorSettings({
+                          ...neuromotorSettings,
+                          reflexEnabled: !neuromotorSettings.reflexEnabled,
+                        })
+                      }
+                      className={`rounded border px-1 py-1 ${
+                        neuromotorSettings.reflexEnabled
+                          ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                      }`}
+                    >
+                      REFLEX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTestImpact?.('L')}
+                      className="rounded border border-rose-500/40 bg-rose-500/10 px-1 py-1 text-rose-300 hover:bg-rose-500/20"
+                    >
+                      IMPACT L
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTestImpact?.('R')}
+                      className="rounded border border-rose-500/40 bg-rose-500/10 px-1 py-1 text-rose-300 hover:bg-rose-500/20"
+                    >
+                      IMPACT R
+                    </button>
+                  </div>
+
+                  {/* Gaze Coupling Selector */}
+                  <div className="grid grid-cols-3 gap-1 text-[7px] font-semibold">
+                    {(['USER_GAZE', 'TRACK_OBJECT', 'TRACK_HAND'] as GazeMode[]).map(
+                      (gm) => (
+                        <button
+                          key={gm}
+                          type="button"
+                          onClick={() =>
+                            onUpdateNeuromotorSettings({
+                              ...neuromotorSettings,
+                              gazeMode: gm,
+                            })
+                          }
+                          className={`rounded border px-1 py-1 ${
+                            neuromotorSettings.gazeMode === gm
+                              ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                              : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                          }`}
+                        >
+                          {gm === 'USER_GAZE'
+                            ? 'USER EYE'
+                            : gm === 'TRACK_OBJECT'
+                              ? 'OBJECT'
+                              : 'HAND'}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  {neuromotorTelemetry && (
+                    <div className="grid grid-cols-2 gap-1 rounded bg-zinc-900/70 p-2 text-[8px]">
+                      <div>
+                        <span className="text-zinc-500">AVG FATIGUE:</span>{' '}
+                        <strong className="text-amber-300">
+                          {Math.round(neuromotorTelemetry.avgFatigue * 100)}%
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">TREMOR:</span>{' '}
+                        <strong className="text-cyan-300">
+                          {neuromotorTelemetry.tremorRms.toFixed(3)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">L REFLEX:</span>{' '}
+                        <strong
+                          className={
+                            neuromotorTelemetry.leftReflex.phase === 'WITHDRAWING'
+                              ? 'text-rose-400'
+                              : 'text-emerald-300'
+                          }
+                        >
+                          {neuromotorTelemetry.leftReflex.phase}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">R REFLEX:</span>{' '}
+                        <strong
+                          className={
+                            neuromotorTelemetry.rightReflex.phase === 'WITHDRAWING'
+                              ? 'text-rose-400'
+                              : 'text-emerald-300'
+                          }
+                        >
+                          {neuromotorTelemetry.rightReflex.phase}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={onCoolAllMuscles}
+                    className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[9px] text-sky-300 hover:bg-zinc-800"
+                  >
+                    COOL / REST ALL MUSCLES
                   </button>
                 </div>
               )}

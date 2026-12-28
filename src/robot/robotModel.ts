@@ -19,6 +19,8 @@ export class RobotModelManager {
   private readonly ghostGroups: Record<string, THREE.Group> = {};
   private readonly torqueRingMats: THREE.MeshStandardMaterial[] = [];
   private readonly shellMaterials: THREE.MeshStandardMaterial[] = [];
+  private leftEyeReticle: THREE.Mesh | null = null;
+  private rightEyeReticle: THREE.Mesh | null = null;
   private readonly ghostKinematics = new RobotKinematicsTree();
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private readonly tmpPos = new THREE.Vector3();
@@ -148,7 +150,14 @@ export class RobotModelManager {
         head.castShadow = true;
         const visor = new THREE.Mesh(visorGeo, visorMat);
         visor.position.set(0, 0.11, 0.082);
-        lg.add(head, visor);
+        const eyeGeo = new THREE.SphereGeometry(0.011, 10, 8);
+        const eyeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+        this.leftEyeReticle = new THREE.Mesh(eyeGeo, eyeMat);
+        this.rightEyeReticle = new THREE.Mesh(eyeGeo, eyeMat);
+        this.leftEyeReticle.position.set(0.032, 0.11, 0.098);
+        this.rightEyeReticle.position.set(-0.032, 0.11, 0.098);
+        this.disposables.push(eyeGeo, eyeMat);
+        lg.add(head, visor, this.leftEyeReticle, this.rightEyeReticle);
       } else if (spec.linkName.endsWith('_upper_arm_link')) {
         const arm = new THREE.Mesh(cylGeo, chassisMat);
         arm.scale.set(0.95, spec.linkLengthM, 0.95);
@@ -231,6 +240,13 @@ export class RobotModelManager {
       if (!m) continue;
       group.matrix.copy(m);
       group.matrixWorldNeedsUpdate = true;
+    }
+
+    if (this.leftEyeReticle && this.rightEyeReticle) {
+      const gx = -Math.sin(controller.gazeNeck.eyeYawRad) * 0.022;
+      const gy = -Math.sin(controller.gazeNeck.eyePitchRad) * 0.012;
+      this.leftEyeReticle.position.set(0.032 + gx, 0.11 + gy, 0.098);
+      this.rightEyeReticle.position.set(-0.032 + gx, 0.11 + gy, 0.098);
     }
 
     // Update live emissive torque rings in-place

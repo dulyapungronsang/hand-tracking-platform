@@ -69,7 +69,10 @@ export class MuscleTensionSolver {
     router: TendonRouter,
     desiredTorques: Float32Array,
     dtSec: number,
-    settings: MuscleControlSettings
+    settings: MuscleControlSettings,
+    coContractionFloorRatio = MIN_PRETENSION_RATIO,
+    capacityFactors?: Float32Array,
+    tremorOffsets?: Float32Array
   ): Float32Array {
     const numM = UPPER_BODY_MUSCLES.length;
     const numJ = CORE_TENDON_JOINT_IDS.length;
@@ -96,9 +99,10 @@ export class MuscleTensionSolver {
 
       const stretch = Math.max(0, lNorm - 1.05);
       const fPassive = PASSIVE_K_PE * spec.maxForceN * stretch * stretch;
+      const capFactor = capacityFactors ? capacityFactors[m] : 1.0;
       const fAvail = Math.max(
         5,
-        spec.maxForceN * settings.strengthScale * fL * fV
+        spec.maxForceN * settings.strengthScale * capFactor * fL * fV
       );
       this.passiveForces[m] = fPassive;
       this.availForces[m] = fAvail;
@@ -117,7 +121,10 @@ export class MuscleTensionSolver {
     for (let sweep = 0; sweep < SOLVER_SWEEPS; sweep++) {
       for (let m = 0; m < numM; m++) {
         const spec = UPPER_BODY_MUSCLES[m];
-        const fMin = spec.maxForceN * MIN_PRETENSION_RATIO;
+        const fMin = Math.min(
+          this.availForces[m] * 0.9,
+          this.availForces[m] * coContractionFloorRatio
+        );
         const fMax = Math.max(fMin, this.availForces[m]);
         const rowOff = m * numJ;
 
@@ -159,7 +166,8 @@ export class MuscleTensionSolver {
     for (let m = 0; m < numM; m++) {
       const spec = UPPER_BODY_MUSCLES[m];
       const fAvail = this.availForces[m];
-      const targetAct = clamp(this.targetTensions[m] / fAvail, 0, 1);
+      const tremor = tremorOffsets ? tremorOffsets[m] : 0;
+      const targetAct = clamp(this.targetTensions[m] / fAvail + tremor, 0, 1);
       const prevAct = this.activations[m];
       const tau = targetAct >= prevAct ? TAU_ACT_SEC : TAU_DEACT_SEC;
       const alpha = 1 - Math.exp(-Math.max(1e-4, dtSec) / tau);

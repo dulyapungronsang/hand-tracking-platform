@@ -13,10 +13,20 @@ import type {
   MusculoskeletalTelemetry,
 } from '../types/muscles';
 import { MuscleTensionSolver } from './muscleSolver';
+import type {
+  NeuromotorSettings,
+  NeuromotorSnapshot,
+  NeuromotorTelemetry,
+} from '../types/neuromotor';
+import { CoContractionController } from './coContraction';
+import { GazeNeckCouplingController } from './gazeNeckCoupling';
+import { MuscleFatigueModel } from './muscleFatigue';
+import { ReflexController } from './reflexController';
 import {
   CORE_TENDON_JOINT_IDS,
   CORE_TENDON_JOINT_INDEX,
   TendonRouter,
+  UPPER_BODY_MUSCLES,
 } from './tendonRouting';
 import type {
   TactileControlSettings,
@@ -48,6 +58,10 @@ export class PdTorqueController {
   public readonly muscleSolver = new MuscleTensionSolver();
   public readonly fingerTendons = new FingerTendonActuator();
   public readonly tactileGrasp = new TactileGraspSolver();
+  public readonly coContraction = new CoContractionController();
+  public readonly fatigueModel = new MuscleFatigueModel();
+  public readonly reflexController = new ReflexController();
+  public readonly gazeNeck = new GazeNeckCouplingController();
   private readonly desiredCoreTorques = new Float32Array(
     CORE_TENDON_JOINT_IDS.length
   );
@@ -135,7 +149,8 @@ export class PdTorqueController {
     settings: RobotControlSettings,
     muscleSettings?: MuscleControlSettings,
     tactileSettings?: TactileControlSettings,
-    robotBaseX = 0
+    robotBaseX = 0,
+    neuromotorSettings?: NeuromotorSettings
   ): RobotTwinTelemetry {
     extractUpperBodyTargets(frame, this.qTarget, this.lastSeenRef, nowMs);
 
@@ -198,6 +213,57 @@ export class PdTorqueController {
         }
       }
 
+      // Phase 19: Neuromotor co-contraction, fatigue/thermal/tremor, gaze & reflex
+      if (neuromotorSettings) {
+        this.coContraction.update(
+          this.tactileGrasp.getTelemetry(),
+          this.qDot,
+          neuromotorSettings,
+          subDt
+        );
+        this.gazeNeck.step(
+          frame,
+          this.tactileGrasp.getTelemetry().objects,
+          this.qTarget,
+          neuromotorSettings.gazeMode,
+          subDt
+        );
+        let lOver = false;
+        let rOver = false;
+        for (let m = 0; m < UPPER_BODY_MUSCLES.length; m++) {
+          if (this.muscleSolver.loadRatios[m] > 0.96) {
+            if (UPPER_BODY_MUSCLES[m].side === 'L') lOver = true;
+            else if (UPPER_BODY_MUSCLES[m].side === 'R') rOver = true;
+          }
+        }
+        this.reflexController.step(
+          this.qTarget,
+          this.tactileGrasp.getTelemetry(),
+          selfCollisionActive,
+          lOver,
+          rOver,
+          this.fatigueModel.isCriticalThermal('L'),
+          this.fatigueModel.isCriticalThermal('R'),
+          subDt,
+          neuromotorSettings.reflexEnabled
+        );
+        this.fatigueModel.step(
+          this.muscleSolver.activations,
+          this.muscleSolver.loadRatios,
+          subDt,
+          nowMs * 0.001,
+          neuromotorSettings.fatigueEnabled,
+          neuromotorSettings.fatigueRate
+        );
+      }
+
+      const kpMult = neuromotorSettings
+        ? this.coContraction.effectiveKpScale
+        : 1.0;
+      const kdMult = neuromotorSettings
+        ? this.coContraction.effectiveKdScale
+        : 1.0;
+
       // First pass: compute PD desired torques + gravity torque
       for (let i = 0; i < n; i++) {
         const spec = UPPER_BODY_JOINTS[i];
@@ -220,8 +286,8 @@ export class PdTorqueController {
         this.gravityTorque[i] = tauG;
 
         const err = this.qTarget[i] - this.q[i];
-        const kp = spec.kp * settings.kpScale;
-        const kd = spec.kd * settings.kdScale;
+        const kp = spec.kp * settings.kpScale * kpMult;
+        const kd = spec.kd * settings.kdScale * kdMult;
         const tauComp = settings.gravityCompEnabled ? tauG : 0;
         const tauRaw =
           kp * err - kd * this.qDot[i] + tauComp + this.penaltyTorque[i];
@@ -251,7 +317,10 @@ export class PdTorqueController {
           this.tendonRouter,
           this.desiredCoreTorques,
           subDt,
-          muscleSettings
+          muscleSettings,
+          neuromotorSettings ? this.coContraction.floorRatio : undefined,
+          neuromotorSettings ? this.fatigueModel.capacityFactor : undefined,
+          neuromotorSettings ? this.fatigueModel.tremorOffset : undefined
         );
         if (useTendons) {
           for (let j = 0; j < CORE_TENDON_JOINT_IDS.length; j++) {
@@ -283,7 +352,8 @@ export class PdTorqueController {
           this.torqueCmd,
           this.tactileGrasp.reactionTorques,
           this.tactileGrasp.slipBoostFactor,
-          useTendons
+          useTendons,
+          neuromotorSettings ? this.coContraction.floorRatio : undefined
         );
       }
 
@@ -396,6 +466,37 @@ export class PdTorqueController {
 
   public resetTableObjects(baseX = 0): void {
     this.tactileGrasp.resetObjects(baseX);
+  }
+
+  public getNeuromotorTelemetry(
+    gazeMode: NeuromotorSettings['gazeMode'] = 'USER_GAZE'
+  ): NeuromotorTelemetry {
+    return {
+      coContractionLevel: Number(this.coContraction.level.toFixed(2)),
+      effectiveStiffnessScale: Number(
+        this.coContraction.effectiveKpScale.toFixed(2)
+      ),
+      maxTempC: this.fatigueModel.maxTempC,
+      hottestMuscleId: this.fatigueModel.hottestMuscleId,
+      avgFatigue: this.fatigueModel.avgFatigue,
+      tremorRms: this.fatigueModel.tremorRms,
+      leftReflex: this.reflexController.getLeftState(),
+      rightReflex: this.reflexController.getRightState(),
+      gazeYawRad: this.gazeNeck.eyeYawRad,
+      gazePitchRad: this.gazeNeck.eyePitchRad,
+      gazeMode,
+      safetyCutActive: this.reflexController.isSafetyCutActive(),
+    };
+  }
+
+  public getNeuromotorSnapshot(
+    nowMs: number,
+    gazeMode: NeuromotorSettings['gazeMode'] = 'USER_GAZE'
+  ): NeuromotorSnapshot {
+    return {
+      timestamp: nowMs,
+      ...this.getNeuromotorTelemetry(gazeMode),
+    };
   }
 
   /**

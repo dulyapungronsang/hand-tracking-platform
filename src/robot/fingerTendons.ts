@@ -139,7 +139,8 @@ export class FingerTendonActuator {
     desiredTorqueCmd: Float32Array,
     contactReactTorque: Float32Array,
     slipBoostFactor: { L: number; R: number },
-    applyToJoints: boolean
+    applyToJoints: boolean,
+    coContractionFloorRatio = MIN_PRETENSION_RATIO
   ): void {
     const n = this.channels.length;
 
@@ -158,8 +159,9 @@ export class FingerTendonActuator {
       }
 
       const boost = flex.side === 'L' ? slipBoostFactor.L : slipBoostFactor.R;
-      const fMinFlex = flex.maxForceN * MIN_PRETENSION_RATIO;
-      const fMinExt = ext.maxForceN * MIN_PRETENSION_RATIO;
+      const effFloor = Math.max(MIN_PRETENSION_RATIO, coContractionFloorRatio);
+      const fMinFlex = flex.maxForceN * effFloor;
+      const fMinExt = ext.maxForceN * effFloor;
 
       let tFlex = fMinFlex;
       let tExt = fMinExt;
